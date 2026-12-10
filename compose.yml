@@ -1,6 +1,11 @@
 services:
   traefik:
-    image: traefik:3
+    # Minimal scratch image with the static configuration built in, see
+    # image/Dockerfile and image/traefik.yaml (Traefik version is pinned there)
+    image: traefik-edge:v3.8.1
+    build:
+      context: ./image
+    pull_policy: build
     container_name: traefik
     restart: unless-stopped
     read_only: true
@@ -20,7 +25,6 @@ services:
       - "172.25.22.1:443:443/udp"
       - "172.25.22.1:8510:8510"
     volumes:
-      - ./config/traefik.yaml:/etc/traefik/traefik.yaml:ro
       - ./config/dynamic/:/etc/traefik/dynamic/:ro
       - cert-store:/etc/traefik/cert-store/:rw
     tmpfs:

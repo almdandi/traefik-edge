@@ -1,3 +1,8 @@
+# Static configuration. Built into the image (image/Dockerfile): after a change
+# run "docker compose up -d", which rebuilds the image and recreates Traefik.
+# Traefik ignores TRAEFIK_* environment variables and flags while this file
+# exists.
+
 global:
   checkNewVersion: false
   sendAnonymousUsage: false

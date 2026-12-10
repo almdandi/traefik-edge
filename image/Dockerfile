@@ -1,0 +1,51 @@
+# syntax=docker/dockerfile:1
+# Minimal Traefik image for the internet-facing edge.
+#
+# Contents of the final image (FROM scratch):
+#   /usr/local/bin/traefik              static binary (CGO_ENABLED=0), taken from
+#                                       the official image pinned by digest
+#   /etc/ssl/certs/ca-certificates.crt  CA bundle for ACME and HTTPS backends
+#   /etc/passwd, /etc/group             only the nonroot user 65532
+#   /etc/traefik/traefik.yaml           static configuration (image/traefik.yaml)
+#   /etc/traefik/dynamic/               mount point for the dynamic configuration
+#   /etc/traefik/cert-store/            owned by 65532, mode 0700 (an empty named
+#                                       volume mounted here inherits this)
+#   /tmp/                               mount point for the tmpfs
+# No shell, no package manager, no entrypoint script, no busybox.
+#
+# Update: change TRAEFIK_VERSION and TRAEFIK_DIGEST together, e.g.
+#   docker pull traefik:vX.Y.Z
+#   docker image inspect traefik:vX.Y.Z --format '{{index .RepoDigests 0}}'
+# then rebuild and run the profile tests before deploying.
+
+ARG TRAEFIK_VERSION=v3.8.1
+ARG TRAEFIK_DIGEST=sha256:e7db1d52872c35deece0a5094549bd49ff8f63f940b88b92b9fc6a48a80c729a
+
+FROM traefik:${TRAEFIK_VERSION}@${TRAEFIK_DIGEST} AS rootfs
+COPY traefik.yaml /rootfs/etc/traefik/traefik.yaml
+# Only copies local files: no network access during the build.
+RUN --network=none set -eux; \
+    mkdir -p /rootfs/usr/local/bin /rootfs/etc/ssl/certs /rootfs/etc/traefik/cert-store /rootfs/etc/traefik/dynamic /rootfs/tmp; \
+    chmod 0444 /rootfs/etc/traefik/traefik.yaml; \
+    cp /usr/local/bin/traefik /rootfs/usr/local/bin/traefik; \
+    chmod 0555 /rootfs/usr/local/bin/traefik; \
+    cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/ca-certificates.crt; \
+    chmod 0444 /rootfs/etc/ssl/certs/ca-certificates.crt; \
+    echo 'nonroot:x:65532:65532:nonroot:/nonexistent:/sbin/nologin' > /rootfs/etc/passwd; \
+    echo 'nonroot:x:65532:' > /rootfs/etc/group; \
+    chmod 0444 /rootfs/etc/passwd /rootfs/etc/group; \
+    chown 65532:65532 /rootfs/etc/traefik/cert-store; \
+    chmod 0700 /rootfs/etc/traefik/cert-store; \
+    chmod 1777 /rootfs/tmp
+
+FROM scratch
+ARG TRAEFIK_VERSION
+COPY --from=rootfs /rootfs/ /
+USER 65532:65532
+EXPOSE 80/tcp 443/tcp 443/udp
+ENTRYPOINT ["/usr/local/bin/traefik"]
+CMD ["--configFile=/etc/traefik/traefik.yaml"]
+LABEL org.opencontainers.image.title="traefik-edge" \
+      org.opencontainers.image.description="Traefik on scratch for the internet-facing edge" \
+      org.opencontainers.image.version="${TRAEFIK_VERSION}" \
+      org.opencontainers.image.base.name="scratch"
