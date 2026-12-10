@@ -3,11 +3,14 @@
 # the generator in /usr/local/sbin and three systemd units that load the
 # rules at boot and after every change in the dynamic directory.
 #
-#   sudo security/egress/install.sh                    Docker, bridge br-edge
+#   sudo security/egress/install.sh                    the setup in compose.yml
 #   sudo security/egress/install.sh --uid edge         rootless Podman (pasta)
-#   sudo security/egress/install.sh --bridge br-edge --public-udp 53
 #
-# The arguments are passed to traefik-edge-egress (see its --help).
+# Without arguments the options for compose.yml are used:
+#   --bridge br-edge --public-tcp none
+#   --proxy-bridge br-edge-out --internal-bridge br-edge-acme
+# Other arguments replace them and are passed to traefik-edge-egress (see its
+# --help).
 # DYNAMIC_DIR overrides the directory with the service files; the default is
 # config/dynamic of this checkout.
 set -eu
@@ -15,7 +18,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 dynamic_dir=${DYNAMIC_DIR:-$here/../../config/dynamic}
 dynamic_dir=$(cd "$dynamic_dir" && pwd)
-[ $# -gt 0 ] || set -- --bridge br-edge
+[ $# -gt 0 ] || set -- --bridge br-edge --public-tcp none --proxy-bridge br-edge-out --internal-bridge br-edge-acme
 options=$*
 
 if [ "$(id -u)" != 0 ]; then

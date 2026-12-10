@@ -24,6 +24,11 @@ services:
       - ALL
     networks:
       - proxy-frontend
+      - acme-internal
+    depends_on:
+      acme-proxy:
+        condition: service_started
+        required: false
     ports:
       - "172.25.22.1:80:80"
       - "172.25.22.1:443:443"
@@ -32,6 +37,12 @@ services:
       # Routing is by host name, so the service file needs nothing extra.
       - "172.25.22.1:8510:443"     # K+ Mobil app
     environment:
+      # Traefik has no direct internet access. Its HTTPS requests to the ACME
+      # CA and the acme-dns server go through the forward proxy below, or
+      # through the proxy named in .env. Backends in NO_PROXY are reached
+      # directly; plain http:// backends never use the proxy.
+      HTTPS_PROXY: ${ACME_PROXY_URL:-http://acme-proxy:4750}
+      NO_PROXY: ${ACME_NO_PROXY:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
       # Only used by the leDNS resolver (acme-dns): URL of the acme-dns
       # server, from .env. The account file is created on first use.
       ACME_DNS_API_BASE: ${ACME_DNS_API_BASE:-}
@@ -61,6 +72,45 @@ services:
         max-size: "20m"
         max-file: "5"
 
+  # Forward proxy for the ACME requests of Traefik (Smokescreen). It only
+  # tunnels to the host names listed in config/acme-proxy/acl.yaml and refuses
+  # every destination with a private address. It publishes no port; only
+  # Traefik reaches it, over the acme-internal network. Set
+  # ACME_PROXY_REPLICAS=0 in .env when a proxy outside of this host is used
+  # instead (ACME_PROXY_URL).
+  acme-proxy:
+    image: ghcr.io/stripe/smokescreen:v1.0.1@sha256:e62052a184ce5ef97c32b00a32583fc5376d4ca5d9ec941cf9a4566eef0556e8
+    restart: unless-stopped
+    read_only: true
+    tty: false
+    stdin_open: false
+    security_opt:
+      - no-new-privileges:true
+      # Profile must be loaded on the host first, see security/apparmor/smokescreen-edge
+      - apparmor=smokescreen-edge
+      - seccomp=./security/seccomp-smokescreen.json
+    user: "65532:65532"
+    cap_drop:
+      - ALL
+    command: ["--config-file", "/etc/smokescreen/config.yaml"]
+    volumes:
+      - ./config/acme-proxy/:/etc/smokescreen/:ro
+    networks:
+      - acme-internal
+      - acme-egress
+    deploy:
+      replicas: ${ACME_PROXY_REPLICAS:-1}
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 128M
+          pids: 64
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
 volumes:
   # Created empty; it takes owner and mode (65532, 0700) from the directory in
   # the image, and Traefik creates the ACME files itself. A bind mount instead
@@ -74,3 +124,14 @@ networks:
       # Fixed interface name: the egress filter (security/egress) matches the
       # container's outgoing traffic by it.
       com.docker.network.bridge.name: br-edge
+  # Traefik <-> acme-proxy only. No route to the outside.
+  acme-internal:
+    driver: bridge
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: br-edge-acme
+  # Internet access of the acme-proxy.
+  acme-egress:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-edge-out

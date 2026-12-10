@@ -1,8 +1,9 @@
-# Egress filter for the Traefik edge container
+# Egress filter for the Traefik edge containers
 
-Limits which connections the Traefik container can open. If Traefik is taken
-over, the attacker reaches the configured backends and nothing else in the
-DMZ or the internal networks.
+Limits which connections the Traefik container and its forward proxy can
+open. If Traefik is taken over, the attacker reaches the configured backends
+and the forward proxy, and nothing else in the DMZ, the internal networks or
+the internet.
 
 The rules are generated from the service files in `config/dynamic`. Traefik
 mounts that directory read-only, so it cannot widen its own filter.
@@ -11,15 +12,29 @@ This is the second line. The DMZ firewall in front of the host should enforce
 the same restrictions, because it still holds when the host itself is taken
 over.
 
-## What the container may reach
+## What the containers may reach
+
+Traefik (bridge `br-edge`):
 
 | Destination | Allowed |
 |---|---|
 | Backend addresses from the service files | the exact IP and port |
-| Public addresses | TCP 443 (ACME CA, acme-dns server) |
+| The forward proxy, over the bridge `br-edge-acme` | yes |
+| Public addresses | no |
 | Private, loopback and link-local addresses | no, unless listed as a backend |
 | The host itself | no |
-| Everything else | no |
+
+Forward proxy (bridge `br-edge-out`):
+
+| Destination | Allowed |
+|---|---|
+| Public addresses | TCP 443 |
+| Private, loopback and link-local addresses | no |
+| The host itself | no |
+
+Nothing is routed out of `br-edge-acme`, the bridge between the two
+containers. Which host names the proxy tunnels to is decided by the proxy
+itself (`config/acme-proxy/acl.yaml`); this filter only sees addresses.
 
 Answers to incoming connections are not affected. Refused connections are
 counted and logged with the prefix `traefik-egress reject:` in the kernel log.
@@ -40,11 +55,14 @@ allowed.
 
 Needs `nftables` and `python3-yaml`.
 
-Docker (the network in `compose.yml` uses the bridge name `br-edge`):
+Docker, with the three bridge names from `compose.yml`:
 
 ```sh
 sudo security/egress/install.sh
 ```
+
+This is short for the options `--bridge br-edge --public-tcp none
+--proxy-bridge br-edge-out --internal-bridge br-edge-acme`.
 
 Rootless Podman with pasta, where `edge` is the user that runs the container:
 
@@ -65,8 +83,8 @@ installs three systemd units:
 
 Run `install.sh` again after moving the checkout or updating the script.
 
-If the network already existed before the bridge name was set, recreate it
-once with `docker compose down && docker compose up -d`.
+If the networks already existed before the bridge names were set, recreate
+them once with `docker compose down && docker compose up -d`.
 
 ## Daily use
 
@@ -91,10 +109,13 @@ Passed to `install.sh`, which writes them into the units.
 
 | Option | Effect |
 |---|---|
-| `--bridge NAME` | filter traffic routed in from this bridge (Docker, rootful Podman) |
+| `--bridge NAME` | filter Traefik's traffic, routed in from this bridge (Docker, rootful Podman) |
+| `--proxy-bridge NAME` | bridge of the forward proxy: TCP 443 to public addresses only |
+| `--internal-bridge NAME` | bridge between Traefik and the proxy: nothing is routed out of it |
 | `--uid USER` | filter connections opened by this user (rootless Podman) |
-| `--public-tcp PORTS` | TCP ports to public addresses, default `443` |
-| `--public-udp PORTS` | UDP ports to public addresses, default none |
+| `--public-tcp PORTS` | TCP ports Traefik may reach on public addresses directly, default `443`, `none` with a forward proxy |
+| `--public-udp PORTS` | UDP ports Traefik may reach on public addresses, default none |
+| `--allow-tcp IP:PORT` | additional destination for Traefik, for example a forward proxy outside of this host; repeatable |
 | `--resolver IP` | DNS server the container may query on port 53, repeatable |
 
 DNS: with Docker the daemon resolves names from the host, so the container
@@ -105,8 +126,11 @@ by default.
 
 - A connection that is already open stays open after its backend is removed
   from the service files, until it is closed.
-- TCP 443 to public addresses stays open for the ACME CA, whose addresses
-  change. Closing that needs a forward proxy with a list of allowed domains.
+- The forward proxy can open TCP 443 to every public address, because the
+  addresses of the ACME CA change. The restriction to host names is done by
+  the proxy, not by this filter.
+- `--uid` (rootless Podman) knows no proxy bridges. There the proxy needs a
+  user of its own, or Traefik keeps `--public-tcp 443`.
 - If the generator fails at boot, for example because `python3-yaml` is
   missing, no rules are loaded and the container is not filtered. Check with
   `systemctl status traefik-edge-egress.service`.

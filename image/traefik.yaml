@@ -138,7 +138,8 @@ certificatesResolvers:
       email: "__ACME_EMAIL__"
       storage: /etc/traefik/cert-store/leTLSALPN.json
       tlsChallenge: {}
-  # Needs ACME_DNS_API_BASE and ACME_DNS_STORAGE_PATH (see compose.yml)
+  # Needs ACME_DNS_API_BASE and ACME_DNS_STORAGE_PATH (see compose.yml) and
+  # the acme-dns host name in config/acme-proxy/acl.yaml
   leDNS:
     acme:
       keyType: 'EC384'

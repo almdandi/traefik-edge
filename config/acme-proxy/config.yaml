@@ -1,0 +1,13 @@
+# Smokescreen, the forward proxy for Traefik's ACME requests (compose service
+# "acme-proxy"). Read at start: after a change run
+#   docker compose restart acme-proxy
+ip: "0.0.0.0"
+port: 4750
+# Clients are not identified by a certificate, so the default rule of the ACL
+# applies to every request.
+allow_missing_role: true
+acl_file: /etc/smokescreen/acl.yaml
+max_concurrent_connect_tunnels: 32
+# On "docker stop": wait this long for open tunnels, then close them. The
+# default of Smokescreen is 500 minutes, far beyond Docker's stop timeout.
+exit_timeout: 5s

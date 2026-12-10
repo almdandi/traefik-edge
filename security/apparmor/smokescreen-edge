@@ -1,0 +1,92 @@
+# AppArmor profile for the ACME forward proxy (compose service "acme-proxy",
+# Smokescreen).
+#
+# Install (as root, on the Docker host):
+#   install -m 0644 security/apparmor/smokescreen-edge /etc/apparmor.d/smokescreen-edge
+#   apparmor_parser -r /etc/apparmor.d/smokescreen-edge
+# /etc/apparmor.d is loaded again at boot by apparmor.service, before Docker
+# starts the container. After editing this file run the two commands again,
+# then recreate the container.
+#
+# Allowlist model: everything not listed below is denied and logged
+# (kernel log / audit: apparmor="DENIED" profile="smokescreen-edge").
+# Paths are the paths inside the container.
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+profile smokescreen-edge flags=(attach_disconnected,mediate_deleted) {
+
+  # ---- Capabilities ---------------------------------------------------------
+  # No capability rule: every capability is denied, also for a process that
+  # somehow became uid 0.
+
+  # ---- Network --------------------------------------------------------------
+  # TCP tunnels and UDP (DNS) over IPv4/IPv6. No unix, raw or packet sockets.
+  network inet stream,
+  network inet dgram,
+  network inet6 stream,
+  network inet6 dgram,
+  # Smokescreen lists the container's own addresses at start, so that it can
+  # refuse connections to itself. Without CAP_NET_ADMIN this is read-only.
+  network netlink raw,
+
+  # ---- Executables ----------------------------------------------------------
+  # The Smokescreen binary is the only file that may be mapped executable or
+  # executed.
+  /smokescreen mrix,
+
+  # ---- Configuration (read-only) --------------------------------------------
+  /etc/smokescreen/ r,
+  /etc/smokescreen/** r,
+
+  # ---- Name resolution, time zone, CA bundle ----------------------------------
+  /etc/hosts r,
+  /etc/resolv.conf r,
+  /etc/nsswitch.conf r,
+  /etc/services r,
+  /etc/localtime r,
+  /usr/share/zoneinfo/** r,
+  /etc/ssl/ r,
+  /etc/ssl/** r,
+
+  # ---- Devices --------------------------------------------------------------
+  /dev/null rw,
+  /dev/urandom r,
+
+  # ---- procfs / sysfs (read-only) -------------------------------------------
+  # Go runtime (GOMAXPROCS from the cgroup CPU limit, huge page size) and the
+  # listen backlog.
+  @{PROC}/sys/net/core/somaxconn r,
+  @{PROC}/@{pid}/cgroup r,
+  @{PROC}/@{pid}/mountinfo r,
+  /sys/fs/cgroup/cpu.max r,
+  /sys/fs/cgroup/**/cpu.max r,
+  /sys/kernel/mm/transparent_hugepage/hpage_pmd_size r,
+
+  # The request-id library looks for a host identifier and falls back to a
+  # random one. Refuse quietly instead of exposing the host's identifiers.
+  deny /etc/machine-id r,
+  deny /var/lib/dbus/machine-id r,
+  deny /sys/class/dmi/id/product_uuid r,
+  deny @{PROC}/@{pid}/cpuset r,
+
+  # ---- Signals --------------------------------------------------------------
+  # "docker stop" / "docker kill" (dockerd, containerd-shim, runc on the host).
+  signal (receive) peer=unconfined,
+  signal (receive) peer=runc,
+  # Go runtime signals its own threads.
+  signal (send, receive) peer=smokescreen-edge,
+
+  # ---- ptrace ---------------------------------------------------------------
+  # runc opens /proc/<pid>/ns/* of the running process ("docker exec"), which
+  # is a ptrace read check against this profile. Only allow being read, and
+  # only by runc / host processes.
+  ptrace (readby) peer=runc,
+  ptrace (readby) peer=unconfined,
+
+  # Not granted, therefore denied: every write to a file, mount/umount/
+  # pivot_root, ptrace, userns, io_uring, dbus, change_profile, file locks,
+  # links.
+}

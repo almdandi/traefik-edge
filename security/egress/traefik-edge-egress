@@ -3,20 +3,29 @@
 
 Reads the backend addresses from the service files in the dynamic directory
 and builds an nftables table that lets the container open connections to
-exactly these addresses, plus a few public ports (default: tcp/443 for the
-ACME CA). Everything else the container tries to reach is rejected and logged.
+exactly these addresses. Everything else the container tries to reach is
+rejected and logged. The ACME CA is reached through the forward proxy
+(compose service "acme-proxy"), which may only open tcp/443 to public
+addresses.
 
 The container mounts the dynamic directory read-only, so a compromised
 Traefik cannot widen its own filter.
 
-  traefik-edge-egress --bridge br-edge show      print the rule set
-  traefik-edge-egress --bridge br-edge check     let nft validate it (root)
-  traefik-edge-egress --bridge br-edge apply     load it atomically (root)
-  traefik-edge-egress remove                     delete the table (root)
+  traefik-edge-egress OPTIONS show      print the rule set
+  traefik-edge-egress OPTIONS check     let nft validate it (root)
+  traefik-edge-egress OPTIONS apply     load it atomically (root)
+  traefik-edge-egress remove            delete the table (root)
+
+Options for the setup in compose.yml:
+  --bridge br-edge --public-tcp none
+  --proxy-bridge br-edge-out --internal-bridge br-edge-acme
 
 Two ways to recognise the container's traffic:
   --bridge NAME   Docker or rootful Podman: packets routed in from the
                   container's bridge interface (see compose.yml).
+                  --proxy-bridge is the bridge the forward proxy uses to reach
+                  the internet, --internal-bridge the one between Traefik and
+                  the proxy.
   --uid USER      rootless Podman with pasta: connections are opened on the
                   host by the user that runs the container.
 
@@ -46,6 +55,9 @@ LOCAL4 = [
 LOCAL6 = ["::/127", "::ffff:0:0/96", "64:ff9b::/96", "fc00::/7", "fe80::/10", "ff00::/8"]
 
 HTTP_DEFAULT_PORTS = {"http": 80, "h2c": 80, "https": 443}
+
+# What the forward proxy may open to public addresses.
+PROXY_PUBLIC_TCP = [443]
 
 
 class Collector:
@@ -183,6 +195,8 @@ def nft_set(name, kind, elements, interval=False):
 
 def port_list(text):
     ports = []
+    if text.strip().lower() == "none":
+        return ports
     for item in text.replace(",", " ").split():
         port = int(item)
         if not 0 < port < 65536:
@@ -245,12 +259,23 @@ def build_ruleset(args, col):
             "    chain forward {",
             "        type filter hook forward priority -10; policy accept;",
             f'        iifname "{args.bridge}" jump egress',
+        ]
+        bridges = [args.bridge]
+        if args.proxy_bridge:
+            bridges.append(args.proxy_bridge)
+            out.append(f'        iifname "{args.proxy_bridge}" jump proxy_egress')
+        if args.internal_bridge:
+            bridges.append(args.internal_bridge)
+            # Traffic between Traefik and the proxy stays on this bridge;
+            # nothing may be routed out of it.
+            out.append(f'        iifname "{args.internal_bridge}" oifname != "{args.internal_bridge}" jump refuse')
+        out += [
             "    }",
             "",
-            "    # The container must not reach the host itself.",
+            "    # The containers must not reach the host itself.",
             "    chain input {",
             "        type filter hook input priority -10; policy accept;",
-            f'        iifname "{args.bridge}" jump tohost',
+            "        iifname { " + ", ".join(f'"{b}"' for b in bridges) + " } jump tohost",
             "    }",
             "",
             "    chain tohost {",
@@ -259,6 +284,18 @@ def build_ruleset(args, col):
             "        jump refuse",
             "    }",
         ]
+        if args.proxy_bridge:
+            out += [
+                "",
+                "    # The forward proxy: public addresses only.",
+                "    chain proxy_egress {",
+                "        ct state established,related accept",
+                "        ip daddr @local4 jump refuse",
+                "        ip6 daddr @local6 jump refuse",
+                "        tcp dport { " + ", ".join(map(str, PROXY_PUBLIC_TCP)) + " } accept",
+                "        jump refuse",
+                "    }",
+            ]
     out.append("}")
     return "\n".join(out) + "\n"
 
@@ -284,8 +321,16 @@ def parse_args():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--bridge", help="bridge interface of the container network")
     mode.add_argument("--uid", help="user that runs rootless Podman (name or number)")
+    parser.add_argument("--proxy-bridge", metavar="NAME",
+                        help="bridge of the forward proxy: tcp/443 to public addresses only")
+    parser.add_argument("--internal-bridge", metavar="NAME",
+                        help="bridge between Traefik and the forward proxy: nothing is routed out of it")
+    parser.add_argument("--allow-tcp", action="append", default=[], metavar="IP:PORT",
+                        help="additional destination for the container, e.g. a forward proxy "
+                             "outside of this host; repeatable")
     parser.add_argument("--public-tcp", type=port_list, default=[443], metavar="PORTS",
-                        help='TCP ports allowed to public addresses (default: 443, "" for none)')
+                        help='TCP ports the container may reach on public addresses directly '
+                             '(default: 443, "none" when a forward proxy is used)')
     parser.add_argument("--public-udp", type=port_list, default=[], metavar="PORTS",
                         help="UDP ports allowed to public addresses (default: none)")
     parser.add_argument("--resolver", action="append", default=None, metavar="IP",
@@ -298,8 +343,11 @@ def parse_args():
         return args
     if not args.bridge and args.uid is None:
         parser.error("one of --bridge or --uid is required")
-    if args.bridge and not all(c.isalnum() or c in "-_." for c in args.bridge):
-        parser.error("invalid bridge name")
+    for name in (args.bridge, args.proxy_bridge, args.internal_bridge):
+        if name and not all(c.isalnum() or c in "-_." for c in name):
+            parser.error(f"invalid bridge name {name}")
+    if (args.proxy_bridge or args.internal_bridge) and not args.bridge:
+        parser.error("--proxy-bridge and --internal-bridge need --bridge")
     if args.uid is not None:
         try:
             args.uid = int(args.uid)
@@ -324,6 +372,8 @@ def main():
     resolvers = args.resolver
     if resolvers is None:
         resolvers = resolv_conf_nameservers() if args.uid is not None else []
+    for address in args.allow_tcp:
+        col.add_address("--allow-tcp", address, "tcp")
     for resolver in resolvers:
         if resolver.lower() == "none":
             continue

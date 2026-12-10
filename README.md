@@ -4,6 +4,18 @@ A hardened Traefik 3 for the DMZ. It terminates TLS for requests from the
 internet and forwards them to the internal reverse proxy. It does nothing
 else: no Docker socket, no dashboard, no plugins.
 
+Traefik has no direct internet access. Its only outgoing requests besides the
+backends go to the ACME CA, through a small forward proxy (Smokescreen) that
+tunnels to a fixed list of host names.
+
+```
+Internet --> Traefik --> internal reverse proxy
+               |
+               |  network acme-internal (no route to the outside)
+               v
+           acme-proxy --> ACME CA, TCP 443 only
+```
+
 Publishing a service means dropping one YAML file into `config/dynamic`.
 TLS settings, security headers and limits apply to every service
 automatically.
@@ -12,30 +24,33 @@ automatically.
 
 | Path | Purpose |
 |---|---|
-| `compose.yml` | the container: ports, hardening options, limits |
+| `compose.yml` | the two containers: ports, networks, hardening options, limits |
 | `image/` | scratch image with the Traefik binary and the static configuration |
 | `config/dynamic/` | service files, TLS options, middlewares (mounted read-only) |
-| `security/seccomp-traefik.json` | system call allowlist |
-| `security/apparmor/traefik-edge` | AppArmor profile |
-| `security/egress/` | firewall for the container's outgoing connections |
+| `config/acme-proxy/` | configuration of the forward proxy and its list of allowed host names |
+| `security/seccomp-*.json` | system call allowlists, one per container |
+| `security/apparmor/` | AppArmor profiles, one per container |
+| `security/egress/` | firewall for the outgoing connections of both containers |
 
 ## Set up a node
 
 Needs Docker with the compose plugin, AppArmor, `nftables` and `python3-yaml`.
 
-1. Load the AppArmor profile. The container does not start without it.
+1. Load the two AppArmor profiles. The containers do not start without them.
 
    ```sh
-   sudo install -m 0644 security/apparmor/traefik-edge /etc/apparmor.d/traefik-edge
-   sudo apparmor_parser -r /etc/apparmor.d/traefik-edge
+   sudo install -m 0644 security/apparmor/traefik-edge security/apparmor/smokescreen-edge /etc/apparmor.d/
+   sudo apparmor_parser -r /etc/apparmor.d/traefik-edge /etc/apparmor.d/smokescreen-edge
    ```
 
-2. Create `.env` from `.env.example`. Both values may stay empty.
+2. Create `.env` from `.env.example`. All values may stay empty.
 
    | Variable | Meaning |
    |---|---|
    | `ACME_EMAIL` | contact address for the ACME accounts |
    | `ACME_DNS_API_BASE` | URL of the acme-dns server, only for the `leDNS` resolver |
+   | `ACME_PROXY_URL`, `ACME_PROXY_REPLICAS` | only to use a forward proxy outside of this host, see [below](#use-another-forward-proxy) |
+   | `ACME_NO_PROXY` | networks of HTTPS backends, if they are not in the private ranges |
 
 3. Set the public address of this node in the `ports` section of
    `compose.yml`. The file ships with `172.25.22.1`.
@@ -47,8 +62,9 @@ Needs Docker with the compose plugin, AppArmor, `nftables` and `python3-yaml`.
    sudo security/egress/install.sh
    ```
 
-5. Build and start. The build pulls the official Traefik image once, so the
-   node needs access to Docker Hub for it.
+5. Build and start. This pulls the official Traefik image for the build and
+   the Smokescreen image, so the node needs access to Docker Hub and ghcr.io
+   for it.
 
    ```sh
    docker compose up -d
@@ -121,13 +137,18 @@ http:
 | `leTLSALPN` | TLS-ALPN-01 on port 443 | when port 80 is not reachable |
 | `leDNS` | DNS-01 through acme-dns | when neither port is reachable from the CA |
 
-`leDNS`: Traefik registers at the acme-dns server by itself. The first request
-fails with "CNAME required" and names the record to create:
+`leDNS`: add the host name of the acme-dns server to
+`config/acme-proxy/acl.yaml` and run `docker compose restart acme-proxy`.
+Traefik registers at the acme-dns server by itself. The first request fails
+with "CNAME required" and names the record to create:
 `_acme-challenge.<domain>` as CNAME to the given target. The next attempt
 succeeds. The credentials are stored in `acme-dns.json` in the `cert-store`
-volume. With the egress filter this resolver may also need port 53 to public
-addresses, see the options in
-[security/egress/README.md](security/egress/README.md).
+volume.
+
+`leDNS` is not tested with the forward proxy and the egress filter. Traefik
+checks with DNS queries of its own whether the record is visible. If these
+need port 53 to public addresses, the filter refuses them and logs it; see
+`--public-udp` in [security/egress/README.md](security/egress/README.md).
 
 ### Optional settings per router
 
@@ -173,8 +194,15 @@ Defined in `config/dynamic/tls.yaml`, `config/dynamic/middlewares.yaml` and
 | Container | runs as user 65532, read-only root file system, all capabilities dropped, `no-new-privileges`, limits for CPU, memory and processes |
 | seccomp | allows 86 system calls. No process start, no executable memory, sockets only for TCP and UDP over IPv4 and IPv6. |
 | AppArmor | allowlist of files and network families. Writing is possible only in `cert-store` and `/tmp`. |
-| Egress filter | the container reaches the backends from the service files and TCP 443 on public addresses, nothing else |
+| Egress filter | Traefik reaches the backends from the service files and the forward proxy, nothing else |
 | Configuration | static configuration is part of the image; the dynamic directory is mounted read-only |
+
+The forward proxy is the official Smokescreen image (distroless, static
+binary), pinned by digest. It runs with the same container settings, its own
+seccomp profile (72 system calls) and its own AppArmor profile, under which it
+cannot write any file. It publishes no port. The egress filter lets it open
+TCP 443 to public addresses only, and Smokescreen itself tunnels only to the
+names in `config/acme-proxy/acl.yaml` and never to a private address.
 
 Consequences:
 
@@ -189,8 +217,13 @@ Consequences:
 ```sh
 docker compose ps                         # state and health
 docker compose logs -f traefik            # Traefik log and access log
+docker compose logs -f acme-proxy         # one line per request through the proxy
 sudo nft list table inet traefik_edge_egress    # egress rules and reject counter
 ```
+
+The proxy logs every request as `CANONICAL-PROXY-DECISION` with `allow` and
+the reason. In normal operation only the ACME CA appears there; anything else
+is a wrong configuration or an intrusion.
 
 The access log is one JSON object per request. `ClientHost` is the client
 address. The redirects on port 80 and refused TLS handshakes are not logged.
@@ -206,6 +239,40 @@ Nothing in it belongs in this repository.
 
 Edit `image/traefik.yaml` or `.env`, then run `docker compose up -d`. The image
 is rebuilt and the container recreated.
+
+### Use another forward proxy
+
+To send the ACME requests through a proxy that already exists in the network,
+set its URL in `.env` and switch the local proxy off:
+
+```sh
+ACME_PROXY_URL=http://10.1.2.3:3128
+ACME_PROXY_REPLICAS=0
+```
+
+Install the egress filter with that address, then recreate the containers:
+
+```sh
+sudo security/egress/install.sh --bridge br-edge --public-tcp none --allow-tcp 10.1.2.3:3128
+docker compose up -d
+```
+
+The other proxy has to allow `CONNECT` to the ACME CA
+(`acme-v02.api.letsencrypt.org:443`, for tests also
+`acme-staging-v02.api.letsencrypt.org:443`) and to the acme-dns server.
+
+### Update the forward proxy
+
+Set the new version and its digest in the `image` line of `acme-proxy` in
+`compose.yml`, then run `docker compose up -d`.
+
+```sh
+docker pull ghcr.io/stripe/smokescreen:vX.Y.Z
+docker image inspect ghcr.io/stripe/smokescreen:vX.Y.Z --format '{{index .RepoDigests 0}}'
+```
+
+Check afterwards that the log shows `Self-connection detection initialized`
+and that a certificate is issued with `leHTTP01Staging`.
 
 ### Update Traefik
 
@@ -230,11 +297,13 @@ automated test for this in the repository yet.
 
 | Symptom | Likely cause |
 |---|---|
-| Container does not start and the error mentions AppArmor | the AppArmor profile is not loaded (step 1) |
+| Container does not start and the error mentions AppArmor | the AppArmor profiles are not loaded (step 1) |
+| No certificate, Traefik logs `Request rejected by proxy` | the host is not in `config/acme-proxy/acl.yaml`, or the proxy was not restarted after a change |
+| No certificate, Traefik logs a proxy connection error | the `acme-proxy` container is not running, or `ACME_PROXY_URL` is wrong |
 | TLS handshake fails for a new service | no `tls.certResolver` in the router, or the host name does not match the rule |
 | Browser warns about the certificate | the router still uses `leHTTP01Staging` |
 | 502 or 504 from a service | backend not reachable. Check the reject counter of the egress filter and whether the backend is an IP address. |
-| 500 from an HTTPS backend | `serverName` or `rootCAs` do not match the backend certificate; the Traefik log names the reason |
+| 500 from an HTTPS backend | `serverName` or `rootCAs` do not match the backend certificate; the Traefik log names the reason. If the proxy log shows the backend address, its network is missing in `ACME_NO_PROXY`. |
 | 429 | a client exceeded the rate or in-flight limit. If all clients are affected, a NAT in front hides their addresses: check `ClientHost` in the access log. |
 | Old clients cannot connect | they do not support TLS 1.3; set `tls.options: intermediate` for that router |
 | Operation fails after an update | AppArmor or seccomp denial. AppArmor logs `apparmor="DENIED" profile="traefik-edge"` in the kernel log; in an LXC container that log is on the Proxmox host. |

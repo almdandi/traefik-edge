@@ -1,0 +1,17 @@
+---
+# Host names Traefik may reach through the proxy. Everything else is refused,
+# and so is a listed name that resolves to a private address. Read at start:
+# after a change run
+#   docker compose restart acme-proxy
+version: v1
+services: []
+default:
+  project: traefik-edge
+  action: enforce
+  allowed_domains:
+    # Let's Encrypt, production and staging
+    - acme-v02.api.letsencrypt.org
+    - acme-staging-v02.api.letsencrypt.org
+    # acme-dns server, only for the leDNS resolver: the host name from
+    # ACME_DNS_API_BASE in .env
+    # - auth.example.org
