@@ -1,5 +1,13 @@
 http:
   middlewares:
+    standard-chain:
+      chain:
+        middlewares:
+          # First, so that 429 answers of the limiters carry the headers too.
+          - security-headers
+          - rate-limit
+          - inflight-limit
+
     security-headers:
       headers:
         stsSeconds: 31536000
@@ -7,11 +15,15 @@ http:
         stsPreload: false
         contentTypeNosniff: true
         referrerPolicy: "strict-origin-when-cross-origin"
+        # An empty value removes the header from the backend's response.
         customResponseHeaders:
           Server: ""
           X-Powered-By: ""
           X-Aspnet-Version: ""
           X-Aspnetmvc-Version: ""
+          X-Generator: ""
+          X-Runtime: ""
+          X-Redirect-By: ""
 
     security-headers-http-only:
       headers:
@@ -22,24 +34,31 @@ http:
           X-Powered-By: ""
           X-Aspnet-Version: ""
           X-Aspnetmvc-Version: ""
+          X-Generator: ""
+          X-Runtime: ""
+          X-Redirect-By: ""
 
+    # Opt-in per service: middlewares: [security-no-frame]
     security-no-frame:
       headers:
         frameDeny: true
 
+    # Per client address; IPv6 clients are counted per /64, because a single
+    # customer line can use any address in its /64.
     rate-limit:
       rateLimit:
         average: 100
         period: 1s
         burst: 200
+        sourceCriterion:
+          ipStrategy:
+            ipv6Subnet: 64
 
+    # Per client address. Without sourceCriterion Traefik counts per host
+    # name, so one client holding 100 slow requests would lock out everyone.
     inflight-limit:
       inFlightReq:
         amount: 100
-
-    standard-chain:
-      chain:
-        middlewares:
-          - rate-limit
-          - inflight-limit
-          - security-headers
+        sourceCriterion:
+          ipStrategy:
+            ipv6Subnet: 64
