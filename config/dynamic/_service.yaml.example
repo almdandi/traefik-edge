@@ -26,4 +26,15 @@ http:
     myapp:
       loadBalancer:
         servers:
-          - url: "http://10.0.0.10:8080"     # 4. backend address
+          - url: "http://10.0.0.10:8080"     # 4. backend address (IP, not a name)
+        # HTTPS backend: use an https:// URL above and add
+        # serversTransport: myapp
+
+  # Only for an HTTPS backend. serverName is the host name the backend's
+  # certificate is issued for; it is also sent as SNI. rootCAs is needed when
+  # the certificate is not signed by a public CA.
+  # serversTransports:
+  #   myapp:
+  #     serverName: app.internal
+  #     rootCAs:
+  #       - /etc/traefik/dynamic/certs/internal-ca.pem
