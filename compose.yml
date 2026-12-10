@@ -5,6 +5,8 @@ services:
     image: traefik-edge:v3.8.1
     build:
       context: ./image
+      args:
+        ACME_EMAIL: ${ACME_EMAIL:-}
     pull_policy: build
     container_name: traefik
     restart: unless-stopped
@@ -30,9 +32,9 @@ services:
       # Routing is by host name, so the service file needs nothing extra.
       - "172.25.22.1:8510:443"     # K+ Mobil app
     environment:
-      # Only used by the leDNS resolver (acme-dns). Set the URL of your
-      # acme-dns server; the account file is created on first use.
-      ACME_DNS_API_BASE: "https://<acme-dns-host>"
+      # Only used by the leDNS resolver (acme-dns): URL of the acme-dns
+      # server, from .env. The account file is created on first use.
+      ACME_DNS_API_BASE: ${ACME_DNS_API_BASE:-}
       ACME_DNS_STORAGE_PATH: /etc/traefik/cert-store/acme-dns.json
     volumes:
       - ./config/dynamic/:/etc/traefik/dynamic/:ro

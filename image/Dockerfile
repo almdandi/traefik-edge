@@ -22,10 +22,14 @@ ARG TRAEFIK_VERSION=v3.8.1
 ARG TRAEFIK_DIGEST=sha256:e7db1d52872c35deece0a5094549bd49ff8f63f940b88b92b9fc6a48a80c729a
 
 FROM traefik:${TRAEFIK_VERSION}@${TRAEFIK_DIGEST} AS rootfs
+# Contact address for the ACME accounts, from .env via compose.yml. Optional.
+ARG ACME_EMAIL=""
 COPY traefik.yaml /rootfs/etc/traefik/traefik.yaml
 # Only copies local files: no network access during the build.
 RUN --network=none set -eux; \
     mkdir -p /rootfs/usr/local/bin /rootfs/etc/ssl/certs /rootfs/etc/traefik/cert-store /rootfs/etc/traefik/dynamic /rootfs/tmp; \
+    sed -i "s|__ACME_EMAIL__|${ACME_EMAIL}|g" /rootfs/etc/traefik/traefik.yaml; \
+    ! grep -q '__[A-Z_]*__' /rootfs/etc/traefik/traefik.yaml; \
     chmod 0444 /rootfs/etc/traefik/traefik.yaml; \
     cp /usr/local/bin/traefik /rootfs/usr/local/bin/traefik; \
     chmod 0555 /rootfs/usr/local/bin/traefik; \

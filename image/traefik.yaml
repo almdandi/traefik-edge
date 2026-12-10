@@ -1,7 +1,8 @@
 # Static configuration. Built into the image (image/Dockerfile): after a change
 # run "docker compose up -d", which rebuilds the image and recreates Traefik.
 # Traefik ignores TRAEFIK_* environment variables and flags while this file
-# exists.
+# exists. Deployment-specific values are filled in at build time from .env:
+#   __ACME_EMAIL__  <- ACME_EMAIL (may be empty, Let's Encrypt does not need it)
 #
 # Public entry points are web (80) and websecure (443) only. A service that
 # must be reachable on another port does not need a new entry point: publish
@@ -94,14 +95,14 @@ certificatesResolvers:
     acme:
       caServer: https://acme-staging-v02.api.letsencrypt.org/directory
       keyType: 'EC384'
-      email: <email>
+      email: "__ACME_EMAIL__"
       storage: /etc/traefik/cert-store/leHTTP01_staging.json
       httpChallenge:
         entryPoint: web
   leHTTP01:
     acme:
       keyType: 'EC384'
-      email: <email>
+      email: "__ACME_EMAIL__"
       storage: /etc/traefik/cert-store/leHTTP01.json
       httpChallenge:
         entryPoint: web
@@ -109,7 +110,7 @@ certificatesResolvers:
     acme:
       preferredChain: 'ISRG Root X1'
       keyType: 'EC384'
-      email: <email>
+      email: "__ACME_EMAIL__"
       storage: /etc/traefik/cert-store/leHTTP01_ISRG.json
       httpChallenge:
         entryPoint: web
@@ -117,21 +118,21 @@ certificatesResolvers:
     acme:
       keyType: 'EC384'
       reusePrivateKey: false
-      email: <email>
+      email: "__ACME_EMAIL__"
       storage: /etc/traefik/cert-store/leHTTP01_ec.json
       httpChallenge:
         entryPoint: web
   leTLSALPN:
     acme:
       keyType: 'EC384'
-      email: <email>
+      email: "__ACME_EMAIL__"
       storage: /etc/traefik/cert-store/leTLSALPN.json
       tlsChallenge: {}
   # Needs ACME_DNS_API_BASE and ACME_DNS_STORAGE_PATH (see compose.yml)
   leDNS:
     acme:
       keyType: 'EC384'
-      email: <email>
+      email: "__ACME_EMAIL__"
       storage: /etc/traefik/cert-store/leDNS.json
       dnsChallenge:
         provider: acme-dns
