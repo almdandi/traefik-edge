@@ -27,6 +27,11 @@ services:
       - "172.25.22.1:443:443"
       - "172.25.22.1:443:443/udp"
       - "172.25.22.1:8510:8510"
+    environment:
+      # Only used by the leDNS resolver (acme-dns). Set the URL of your
+      # acme-dns server; the account file is created on first use.
+      ACME_DNS_API_BASE: "https://<acme-dns-host>"
+      ACME_DNS_STORAGE_PATH: /etc/traefik/cert-store/acme-dns.json
     volumes:
       - ./config/dynamic/:/etc/traefik/dynamic/:ro
       - cert-store:/etc/traefik/cert-store/:rw
@@ -76,6 +81,8 @@ services:
         touch /cert-store/leHTTP01.json
         touch /cert-store/leHTTP01_ISRG.json
         touch /cert-store/leHTTP01_ec.json
+        touch /cert-store/leTLSALPN.json
+        touch /cert-store/leDNS.json
 
         chown -R 65532:65532 /cert-store
         chmod 700 /cert-store

@@ -81,12 +81,14 @@ certificatesResolvers:
   leHTTP01Staging:
     acme:
       caServer: https://acme-staging-v02.api.letsencrypt.org/directory
+      keyType: 'EC384'
       email: <email>
       storage: /etc/traefik/cert-store/leHTTP01_staging.json
       httpChallenge:
         entryPoint: web
   leHTTP01:
     acme:
+      keyType: 'EC384'
       email: <email>
       storage: /etc/traefik/cert-store/leHTTP01.json
       httpChallenge:
@@ -94,6 +96,7 @@ certificatesResolvers:
   leHTTP01_ISRG:
     acme:
       preferredChain: 'ISRG Root X1'
+      keyType: 'EC384'
       email: <email>
       storage: /etc/traefik/cert-store/leHTTP01_ISRG.json
       httpChallenge:
@@ -106,3 +109,17 @@ certificatesResolvers:
       storage: /etc/traefik/cert-store/leHTTP01_ec.json
       httpChallenge:
         entryPoint: web
+  leTLSALPN:
+    acme:
+      keyType: 'EC384'
+      email: <email>
+      storage: /etc/traefik/cert-store/leTLSALPN.json
+      tlsChallenge: {}
+  # Needs ACME_DNS_API_BASE and ACME_DNS_STORAGE_PATH (see compose.yml)
+  leDNS:
+    acme:
+      keyType: 'EC384'
+      email: <email>
+      storage: /etc/traefik/cert-store/leDNS.json
+      dnsChallenge:
+        provider: acme-dns
