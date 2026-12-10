@@ -1,0 +1,13 @@
+# Template, filled in by security/egress/install.sh.
+[Unit]
+Description=Watch the Traefik service files for the egress filter
+
+[Path]
+# Files added, removed or rewritten in the directory. Subdirectories are not
+# watched: after a change there, run
+#   systemctl start traefik-edge-egress-update.service
+PathChanged=@DYNAMIC_DIR@
+Unit=traefik-edge-egress-update.service
+
+[Install]
+WantedBy=multi-user.target

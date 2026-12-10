@@ -70,3 +70,7 @@ volumes:
 networks:
   proxy-frontend:
     driver: bridge
+    driver_opts:
+      # Fixed interface name: the egress filter (security/egress) matches the
+      # container's outgoing traffic by it.
+      com.docker.network.bridge.name: br-edge

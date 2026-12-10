@@ -1,0 +1,349 @@
+#!/usr/bin/python3
+"""Egress filter for the Traefik edge container.
+
+Reads the backend addresses from the service files in the dynamic directory
+and builds an nftables table that lets the container open connections to
+exactly these addresses, plus a few public ports (default: tcp/443 for the
+ACME CA). Everything else the container tries to reach is rejected and logged.
+
+The container mounts the dynamic directory read-only, so a compromised
+Traefik cannot widen its own filter.
+
+  traefik-edge-egress --bridge br-edge show      print the rule set
+  traefik-edge-egress --bridge br-edge check     let nft validate it (root)
+  traefik-edge-egress --bridge br-edge apply     load it atomically (root)
+  traefik-edge-egress remove                     delete the table (root)
+
+Two ways to recognise the container's traffic:
+  --bridge NAME   Docker or rootful Podman: packets routed in from the
+                  container's bridge interface (see compose.yml).
+  --uid USER      rootless Podman with pasta: connections are opened on the
+                  host by the user that runs the container.
+
+Needs python3-yaml and nft. Installed by security/egress/install.sh.
+"""
+
+import argparse
+import ipaddress
+import os
+import pwd
+import subprocess
+import sys
+import tomllib
+from urllib.parse import urlsplit
+
+import yaml
+
+TABLE = "traefik_edge_egress"
+
+# Never reachable through the public ports: private, loopback, link-local,
+# CGNAT, benchmark, multicast and reserved ranges.
+LOCAL4 = [
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+    "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16",
+    "198.18.0.0/15", "224.0.0.0/3",
+]
+LOCAL6 = ["::/127", "::ffff:0:0/96", "64:ff9b::/96", "fc00::/7", "fe80::/10", "ff00::/8"]
+
+HTTP_DEFAULT_PORTS = {"http": 80, "h2c": 80, "https": 443}
+
+
+class Collector:
+    """Allowed destinations as (ip, port, proto), and warnings."""
+
+    def __init__(self):
+        self.targets = {}
+        self.warnings = []
+
+    def warn(self, where, text):
+        self.warnings.append(f"{where}: {text}")
+
+    def add(self, where, host, port, proto):
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            self.warn(where, f'backend "{host}" is not an IP address, not allowed')
+            return
+        try:
+            port = int(port)
+            if not 0 < port < 65536:
+                raise ValueError
+        except (TypeError, ValueError):
+            self.warn(where, f'invalid port "{port}" for {host}, not allowed')
+            return
+        self.targets.setdefault((ip, port, proto), where)
+
+    def add_url(self, where, url):
+        try:
+            parts = urlsplit(str(url))
+            host, port = parts.hostname, parts.port
+        except ValueError:
+            self.warn(where, f'cannot parse URL "{url}", not allowed')
+            return
+        scheme = (parts.scheme or "").lower()
+        if not host or scheme not in HTTP_DEFAULT_PORTS:
+            self.warn(where, f'cannot parse URL "{url}", not allowed')
+            return
+        self.add(where, host, port or HTTP_DEFAULT_PORTS[scheme], "tcp")
+        return host
+
+    def add_address(self, where, address, proto):
+        host, sep, port = str(address).rpartition(":")
+        if not sep:
+            self.warn(where, f'address "{address}" has no port, not allowed')
+            return
+        self.add(where, host.strip("[]"), port, proto)
+
+
+def as_dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def as_list(value):
+    return value if isinstance(value, list) else []
+
+
+def collect_file(col, name, doc):
+    doc = as_dict(doc)
+    http = as_dict(doc.get("http"))
+
+    for svc_name, svc in as_dict(http.get("services")).items():
+        where = f"{name}: http.services.{svc_name}"
+        lb = as_dict(as_dict(svc).get("loadBalancer"))
+        hc_port = as_dict(lb.get("healthCheck")).get("port")
+        for server in as_list(lb.get("servers")):
+            url = as_dict(server).get("url")
+            if url is None:
+                continue
+            host = col.add_url(where, url)
+            # A health check on another port goes to the same hosts.
+            if host and hc_port:
+                col.add(where + " (healthCheck)", host, hc_port, "tcp")
+
+    for mw_name, mw in as_dict(http.get("middlewares")).items():
+        address = as_dict(as_dict(mw).get("forwardAuth")).get("address")
+        if address is not None:
+            col.add_url(f"{name}: http.middlewares.{mw_name}", address)
+
+    for section, proto in (("tcp", "tcp"), ("udp", "udp")):
+        services = as_dict(as_dict(doc.get(section)).get("services"))
+        for svc_name, svc in services.items():
+            where = f"{name}: {section}.services.{svc_name}"
+            lb = as_dict(as_dict(svc).get("loadBalancer"))
+            for server in as_list(lb.get("servers")):
+                address = as_dict(server).get("address")
+                if address is not None:
+                    col.add_address(where, address, proto)
+
+
+def collect_dir(col, directory):
+    """Same files as Traefik's file provider: *.yaml, *.yml, *.toml, recursive."""
+    if not os.path.isdir(directory):
+        raise SystemExit(f"error: {directory} is not a directory")
+    for root, dirs, files in os.walk(directory):
+        dirs.sort()
+        for fname in sorted(files):
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in (".yaml", ".yml", ".toml"):
+                continue
+            path = os.path.join(root, fname)
+            name = os.path.relpath(path, directory)
+            try:
+                with open(path, "rb") as fh:
+                    doc = tomllib.load(fh) if ext == ".toml" else yaml.safe_load(fh)
+            except (OSError, UnicodeDecodeError, yaml.YAMLError, tomllib.TOMLDecodeError) as exc:
+                first_line = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+                col.warn(name, f"cannot read file, its backends are not allowed ({first_line})")
+                continue
+            collect_file(col, name, doc)
+
+
+def resolv_conf_nameservers(path="/etc/resolv.conf"):
+    servers = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                fields = line.split()
+                if len(fields) >= 2 and fields[0] == "nameserver":
+                    servers.append(fields[1].split("%")[0])
+    except OSError:
+        pass
+    return servers
+
+
+def nft_set(name, kind, elements, interval=False):
+    lines = [f"    set {name} {{", f"        type {kind}"]
+    if interval:
+        lines.append("        flags interval")
+    if elements:
+        lines.append("        elements = { " + ", ".join(elements) + " }")
+    lines.append("    }")
+    return lines
+
+
+def port_list(text):
+    ports = []
+    for item in text.replace(",", " ").split():
+        port = int(item)
+        if not 0 < port < 65536:
+            raise argparse.ArgumentTypeError(f"invalid port {item}")
+        ports.append(port)
+    return sorted(set(ports))
+
+
+def build_ruleset(args, col):
+    sets = {("tcp", 4): [], ("udp", 4): [], ("tcp", 6): [], ("udp", 6): []}
+    for (ip, port, proto) in sorted(col.targets, key=lambda t: (t[0].version, int(t[0]), t[1], t[2])):
+        sets[(proto, ip.version)].append(f"{ip} . {port}")
+
+    out = [
+        "# Generated by traefik-edge-egress, do not edit.",
+        f"table inet {TABLE}",
+        f"delete table inet {TABLE}",
+        f"table inet {TABLE} {{",
+    ]
+    out += nft_set("allow4_tcp", "ipv4_addr . inet_service", sets[("tcp", 4)])
+    out += nft_set("allow4_udp", "ipv4_addr . inet_service", sets[("udp", 4)])
+    out += nft_set("allow6_tcp", "ipv6_addr . inet_service", sets[("tcp", 6)])
+    out += nft_set("allow6_udp", "ipv6_addr . inet_service", sets[("udp", 6)])
+    out += nft_set("local4", "ipv4_addr", LOCAL4, interval=True)
+    out += nft_set("local6", "ipv6_addr", LOCAL6, interval=True)
+
+    reject = [
+        '        limit rate 10/minute burst 5 packets log prefix "traefik-egress reject: "',
+        "        counter reject with icmpx type admin-prohibited",
+    ]
+    out += [
+        "",
+        "    # New connections opened by the container.",
+        "    chain egress {",
+        "        ct state established,related accept",
+        "        ip daddr . tcp dport @allow4_tcp accept",
+        "        ip daddr . udp dport @allow4_udp accept",
+        "        ip6 daddr . tcp dport @allow6_tcp accept",
+        "        ip6 daddr . udp dport @allow6_udp accept",
+        "        ip daddr @local4 jump refuse",
+        "        ip6 daddr @local6 jump refuse",
+        '        oifname "lo" jump refuse',
+    ]
+    if args.public_tcp:
+        out.append("        tcp dport { " + ", ".join(map(str, args.public_tcp)) + " } accept")
+    if args.public_udp:
+        out.append("        udp dport { " + ", ".join(map(str, args.public_udp)) + " } accept")
+    out += ["        jump refuse", "    }", "", "    chain refuse {"] + reject + ["    }", ""]
+
+    if args.uid is not None:
+        out += [
+            "    chain output {",
+            "        type filter hook output priority -10; policy accept;",
+            f"        meta skuid {args.uid} jump egress",
+            "    }",
+        ]
+    else:
+        out += [
+            "    # Routed traffic from the container's bridge.",
+            "    chain forward {",
+            "        type filter hook forward priority -10; policy accept;",
+            f'        iifname "{args.bridge}" jump egress',
+            "    }",
+            "",
+            "    # The container must not reach the host itself.",
+            "    chain input {",
+            "        type filter hook input priority -10; policy accept;",
+            f'        iifname "{args.bridge}" jump tohost',
+            "    }",
+            "",
+            "    chain tohost {",
+            "        ct state established,related accept",
+            "        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept",
+            "        jump refuse",
+            "    }",
+        ]
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
+def run_nft(extra, text=None, quiet=False):
+    sink = subprocess.DEVNULL if quiet else None
+    try:
+        result = subprocess.run(["nft", *extra], input=text, text=True, check=False,
+                                stdout=sink, stderr=sink)
+    except FileNotFoundError:
+        raise SystemExit("error: nft not found (package nftables)")
+    return result.returncode
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Egress filter for the Traefik edge container.",
+        epilog="See security/egress/README.md in the repository.",
+    )
+    parser.add_argument("action", choices=["show", "check", "apply", "remove"])
+    parser.add_argument("--dynamic-dir", default="/etc/traefik/dynamic",
+                        help="directory with the service files (default: %(default)s)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--bridge", help="bridge interface of the container network")
+    mode.add_argument("--uid", help="user that runs rootless Podman (name or number)")
+    parser.add_argument("--public-tcp", type=port_list, default=[443], metavar="PORTS",
+                        help='TCP ports allowed to public addresses (default: 443, "" for none)')
+    parser.add_argument("--public-udp", type=port_list, default=[], metavar="PORTS",
+                        help="UDP ports allowed to public addresses (default: none)")
+    parser.add_argument("--resolver", action="append", default=None, metavar="IP",
+                        help="DNS server the container may query on port 53; repeatable. "
+                             'Default: none with --bridge, the servers from /etc/resolv.conf '
+                             'with --uid. "none" disables it.')
+    args = parser.parse_args()
+
+    if args.action == "remove":
+        return args
+    if not args.bridge and args.uid is None:
+        parser.error("one of --bridge or --uid is required")
+    if args.bridge and not all(c.isalnum() or c in "-_." for c in args.bridge):
+        parser.error("invalid bridge name")
+    if args.uid is not None:
+        try:
+            args.uid = int(args.uid)
+        except ValueError:
+            try:
+                args.uid = pwd.getpwnam(args.uid).pw_uid
+            except KeyError:
+                parser.error(f"unknown user {args.uid}")
+    return args
+
+
+def main():
+    args = parse_args()
+    if args.action == "remove":
+        if run_nft(["list", "table", "inet", TABLE], quiet=True) != 0:
+            return 0
+        return run_nft(["delete", "table", "inet", TABLE])
+
+    col = Collector()
+    collect_dir(col, args.dynamic_dir)
+
+    resolvers = args.resolver
+    if resolvers is None:
+        resolvers = resolv_conf_nameservers() if args.uid is not None else []
+    for resolver in resolvers:
+        if resolver.lower() == "none":
+            continue
+        col.add("resolver", resolver, 53, "udp")
+        col.add("resolver", resolver, 53, "tcp")
+
+    for (ip, port, proto), where in sorted(col.targets.items(), key=lambda t: (t[1], str(t[0]))):
+        host = f"[{ip}]" if ip.version == 6 else str(ip)
+        print(f"allow {proto} {host}:{port}  ({where})", file=sys.stderr)
+    for warning in col.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+
+    ruleset = build_ruleset(args, col)
+    if args.action == "show":
+        sys.stdout.write(ruleset)
+        return 0
+    if args.action == "check":
+        return run_nft(["-c", "-f", "-"], ruleset)
+    return run_nft(["-f", "-"], ruleset)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

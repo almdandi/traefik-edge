@@ -1,0 +1,8 @@
+# Template, filled in by security/egress/install.sh.
+# Started by traefik-edge-egress.path whenever a service file changes.
+[Unit]
+Description=Update the egress filter for the Traefik edge container
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/traefik-edge-egress --dynamic-dir @DYNAMIC_DIR@ @OPTIONS@ apply

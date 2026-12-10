@@ -1,0 +1,19 @@
+# Template, filled in by security/egress/install.sh.
+[Unit]
+Description=Egress filter for the Traefik edge container
+# The rules must be in place before a container starts.
+Before=docker.service podman.service
+# nftables.service flushes the whole rule set when it is (re)started or
+# reloaded: load our table again afterwards.
+After=nftables.service
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/traefik-edge-egress --dynamic-dir @DYNAMIC_DIR@ @OPTIONS@ apply
+ExecReload=/usr/local/sbin/traefik-edge-egress --dynamic-dir @DYNAMIC_DIR@ @OPTIONS@ apply
+
+[Install]
+WantedBy=multi-user.target
