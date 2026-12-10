@@ -256,10 +256,10 @@ with "CNAME required" and names the record to create:
 succeeds. The credentials are stored in `acme-dns.json` in the `cert-store`
 volume.
 
-`leDNS` is not tested with the forward proxy and the egress filter. Traefik
-checks with DNS queries of its own whether the record is visible. If these
-need port 53 to public addresses, the filter refuses them and logs it; see
-`--public-udp` in [security/egress/README.md](security/egress/README.md).
+`leDNS` checks that the TXT record is visible through the recursive resolver
+(Docker, then the resolver of the host) and not by asking the authoritative
+name servers directly, because the egress filter allows no DNS traffic to the
+internet (`propagation.disableANSChecks` in `image/traefik.yaml`).
 
 ### Optional settings per router
 

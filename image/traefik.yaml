@@ -147,3 +147,9 @@ certificatesResolvers:
       storage: /etc/traefik/cert-store/leDNS.json
       dnsChallenge:
         provider: acme-dns
+        propagation:
+          # Check that the TXT record is visible through the recursive
+          # resolver (Docker, then the host) instead of asking the
+          # authoritative name servers directly: the egress filter allows
+          # no DNS traffic to the internet.
+          disableANSChecks: true
