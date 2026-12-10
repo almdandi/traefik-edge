@@ -1,0 +1,98 @@
+# AppArmor profile for the Traefik edge container (compose service "traefik").
+#
+# Install (as root, on the Docker host):
+#   install -m 0644 security/apparmor/traefik-edge /etc/apparmor.d/traefik-edge
+#   apparmor_parser -r /etc/apparmor.d/traefik-edge
+# /etc/apparmor.d is loaded again at boot by apparmor.service, before Docker
+# starts the container. After editing this file run the two commands again,
+# then recreate the container.
+#
+# Allowlist model: everything not listed below is denied and logged
+# (kernel log / audit: apparmor="DENIED" profile="traefik-edge").
+# Paths are the paths inside the container.
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+profile traefik-edge flags=(attach_disconnected,mediate_deleted) {
+
+  # ---- Capabilities ---------------------------------------------------------
+  # No capability rule: every capability is denied, also for a process that
+  # somehow became uid 0.
+
+  # ---- Network --------------------------------------------------------------
+  # TCP and UDP (HTTP/3) over IPv4/IPv6. No unix, netlink, raw or packet sockets.
+  network inet stream,
+  network inet dgram,
+  network inet6 stream,
+  network inet6 dgram,
+
+  # ---- Executables ----------------------------------------------------------
+  # The Traefik binary is the only file that may be mapped executable or
+  # executed. No shell, no busybox applets.
+  /usr/local/bin/traefik mrix,
+
+  # ---- Traefik configuration (read-only) ------------------------------------
+  /etc/traefik/ r,
+  /etc/traefik/** r,
+
+  # ---- ACME storage (cert-store volume) -------------------------------------
+  owner /etc/traefik/cert-store/* rw,
+
+  # ---- Scratch space (tmpfs, mounted noexec) --------------------------------
+  /tmp/ r,
+  owner /tmp/** rw,
+
+  # ---- Name resolution, time zone, CA bundle ----------------------------------
+  /etc/hosts r,
+  /etc/resolv.conf r,
+  /etc/nsswitch.conf r,
+  /etc/localtime r,
+  /usr/share/zoneinfo/** r,
+  /etc/ssl/ r,
+  /etc/ssl/** r,
+  /usr/share/ca-certificates/** r,
+  /usr/local/share/ca-certificates/** r,
+  /etc/mime.types r,
+
+  # ---- Devices --------------------------------------------------------------
+  /dev/null rw,
+  /dev/urandom r,
+
+  # ---- procfs / sysfs (read-only) -------------------------------------------
+  # Go runtime (GOMAXPROCS from the cgroup CPU limit, huge page size), listen
+  # backlog, and the Prometheus process collector.
+  @{PROC}/sys/net/core/somaxconn r,
+  @{PROC}/stat r,
+  @{PROC}/@{pid}/cgroup r,
+  @{PROC}/@{pid}/mountinfo r,
+  @{PROC}/@{pid}/limits r,
+  @{PROC}/@{pid}/stat r,
+  @{PROC}/@{pid}/net/netstat r,
+  @{PROC}/@{pid}/fd/ r,
+  /sys/fs/cgroup/cpu.max r,
+  /sys/fs/cgroup/**/cpu.max r,
+  /sys/kernel/mm/transparent_hugepage/hpage_pmd_size r,
+  /sys/kernel/mm/hugepages/ r,
+
+  # ---- Signals --------------------------------------------------------------
+  # "docker stop" / "docker kill" (dockerd, containerd-shim, runc on the host).
+  signal (receive) peer=unconfined,
+  signal (receive) peer=runc,
+  # Go runtime signals its own threads; healthcheck process shares the profile.
+  signal (send, receive) peer=traefik-edge,
+
+  # ---- ptrace ---------------------------------------------------------------
+  # "docker exec" (and therefore the Docker healthcheck): runc opens
+  # /proc/<pid>/ns/* of the running Traefik process to join its namespaces,
+  # which is a ptrace read check against this profile. Only allow being read,
+  # and only by runc / host processes. Traefik itself may not trace or read
+  # anything. (docker-default grants "ptrace (readby)," to any peer instead.)
+  ptrace (readby) peer=runc,
+  ptrace (readby) peer=unconfined,
+
+  # Not granted, therefore denied: mount/umount/pivot_root, ptrace, userns,
+  # io_uring, dbus, change_profile, file locks, links, and any write outside
+  # the cert-store volume and /tmp.
+}
