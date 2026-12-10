@@ -73,6 +73,14 @@ entryPoints:
         allowEncodedPercent: false
         allowEncodedQuestionMark: false
         allowEncodedHash: false
+      # Applied to every router on this entry point, defined in
+      # dynamic/middlewares.yaml
+      middlewares:
+        - standard-chain@file
+      # Every router is HTTPS and gets a certificate for the hosts in its
+      # rule. A router can pick another resolver with tls.certResolver.
+      tls:
+        certResolver: leHTTP01
   traefik:
     address: "127.0.0.1:8082"
     asDefault: false

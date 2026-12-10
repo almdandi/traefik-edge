@@ -1,5 +1,8 @@
 http:
   middlewares:
+    # Attached to every router on websecure via
+    # entryPoints.websecure.http.middlewares in traefik.yaml.
+    # Service files do not need to reference it.
     standard-chain:
       chain:
         middlewares:
