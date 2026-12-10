@@ -14,5 +14,5 @@ default:
     - acme-v02.api.letsencrypt.org
     - acme-staging-v02.api.letsencrypt.org
     # acme-dns server, only for the leDNS resolver: the host name from
-    # ACME_DNS_API_BASE in .env
+    # ACME_DNS_API_BASE in .env. setup.sh adds it below if it is missing.
     # - auth.example.org

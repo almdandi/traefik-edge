@@ -69,8 +69,10 @@ Docker: <https://docs.docker.com/engine/install/ubuntu/>
    ```
 
 2. Prepare the host. The script checks the requirements, loads the two
-   AppArmor profiles, installs the egress filter and creates `.env`. It starts
-   nothing and can be run again at any time.
+   AppArmor profiles, installs the egress filter, creates `.env` and adds the
+   acme-dns host from `.env` to the name list of the forward proxy. It starts
+   nothing and can be run again at any time, for example after changing
+   `.env`.
 
    ```sh
    sudo ./setup.sh
@@ -248,8 +250,9 @@ http:
 | `leTLSALPN` | TLS-ALPN-01 on port 443 | when port 80 is not reachable |
 | `leDNS` | DNS-01 through acme-dns | when neither port is reachable from the CA |
 
-`leDNS`: add the host name of the acme-dns server to
-`config/acme-proxy/acl.yaml` and run `docker compose restart acme-proxy`.
+`leDNS`: set `ACME_DNS_API_BASE` in `.env`, run `sudo ./setup.sh`, which adds
+the host name of the acme-dns server to `config/acme-proxy/acl.yaml`, and then
+`docker compose up -d` and `docker compose restart acme-proxy`.
 Traefik registers at the acme-dns server by itself. The first request fails
 with "CNAME required" and names the record to create:
 `_acme-challenge.<domain>` as CNAME to the given target. The next attempt
