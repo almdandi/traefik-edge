@@ -1,0 +1,102 @@
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+  aliasHeadersStrategy: delete
+
+log:
+  level: INFO
+
+api:
+  dashboard: false
+  insecure: false
+
+ping:
+  entryPoint: traefik
+
+providers:
+  providersThrottleDuration: 2s
+  file:
+    directory: /etc/traefik/dynamic
+    watch: true
+
+accessLog: {}
+
+entryPoints:
+  web:
+    address: ":80"
+    forwardedHeaders:
+      insecure: false
+    transport:
+      respondingTimeouts:
+        readTimeout: 30s
+        writeTimeout: 30s
+        idleTimeout: 60s
+    http:
+      sanitizePath: true
+      encodedCharacters:
+        allowEncodedSlash: false
+        allowEncodedBackSlash: false
+        allowEncodedNullCharacter: false
+        allowEncodedSemicolon: false
+        allowEncodedPercent: false
+        allowEncodedQuestionMark: false
+        allowEncodedHash: false
+      redirections:
+        entryPoint:
+          to: "websecure"
+          scheme: https
+          permanent: true
+
+  websecure:
+    address: ":443"
+    asDefault: true
+    forwardedHeaders:
+      insecure: false
+    transport:
+      respondingTimeouts:
+        readTimeout: 60s
+        writeTimeout: 0s
+        idleTimeout: 120s
+    http:
+      sanitizePath: true
+      encodedCharacters:
+        allowEncodedSlash: false
+        allowEncodedBackSlash: false
+        allowEncodedNullCharacter: false
+        allowEncodedSemicolon: false
+        allowEncodedPercent: false
+        allowEncodedQuestionMark: false
+        allowEncodedHash: false
+  traefik:
+    address: "127.0.0.1:8082"
+    asDefault: false
+
+certificatesResolvers:
+  leHTTP01Staging:
+    acme:
+      caServer: https://acme-staging-v02.api.letsencrypt.org/directory
+      email: <email>
+      storage: /etc/traefik/cert-store/leHTTP01_staging.json
+      httpChallenge:
+        entryPoint: web
+  leHTTP01:
+    acme:
+      email: <email>
+      storage: /etc/traefik/cert-store/leHTTP01.json
+      httpChallenge:
+        entryPoint: web
+  leHTTP01_ISRG:
+    acme:
+      preferredChain: 'ISRG Root X1'
+      email: <email>
+      storage: /etc/traefik/cert-store/leHTTP01_ISRG.json
+      httpChallenge:
+        entryPoint: web
+  leHTTP01_ec:
+    acme:
+      keyType: 'EC384'
+      reusePrivateKey: false
+      email: <email>
+      storage: /etc/traefik/cert-store/leHTTP01_ec.json
+      httpChallenge:
+        entryPoint: web

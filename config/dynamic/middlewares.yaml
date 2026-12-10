@@ -1,0 +1,45 @@
+http:
+  middlewares:
+    security-headers:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: false
+        stsPreload: false
+        contentTypeNosniff: true
+        referrerPolicy: "strict-origin-when-cross-origin"
+        customResponseHeaders:
+          Server: ""
+          X-Powered-By: ""
+          X-Aspnet-Version: ""
+          X-Aspnetmvc-Version: ""
+
+    security-headers-http-only:
+      headers:
+        contentTypeNosniff: true
+        referrerPolicy: "strict-origin-when-cross-origin"
+        customResponseHeaders:
+          Server: ""
+          X-Powered-By: ""
+          X-Aspnet-Version: ""
+          X-Aspnetmvc-Version: ""
+
+    security-no-frame:
+      headers:
+        frameDeny: true
+
+    rate-limit:
+      rateLimit:
+        average: 100
+        period: 1s
+        burst: 200
+
+    inflight-limit:
+      inFlightReq:
+        amount: 100
+
+    standard-chain:
+      chain:
+        middlewares:
+          - rate-limit
+          - inflight-limit
+          - security-headers

@@ -1,0 +1,84 @@
+services:
+  traefik:
+    image: traefik:3
+    container_name: traefik
+    restart: unless-stopped
+    read_only: true
+    tty: false
+    stdin_open: false
+    security_opt:
+      - no-new-privileges:true
+    user: "65532:65532"
+    stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    networks:
+      - proxy-frontend
+    ports:
+      - "172.25.22.1:80:80"
+      - "172.25.22.1:443:443"
+      - "172.25.22.1:443:443/udp"
+      - "172.25.22.1:8510:8510"
+    volumes:
+      - ./config/traefik.yaml:/etc/traefik/traefik.yaml:ro
+      - ./config/dynamic/:/etc/traefik/dynamic/:ro
+      - cert-store:/etc/traefik/cert-store/:rw
+    tmpfs:
+      - /tmp:size=50m,mode=1777,noexec,nosuid,nodev
+
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--configFile=/etc/traefik/traefik.yaml"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+          pids: 128
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  init-acme:
+    image: alpine:3
+    user: "0:0"
+    read_only: true
+    restart: "no"
+    network_mode: none
+    profiles: ["init"]
+
+    security_opt:
+      - no-new-privileges:true
+
+    volumes:
+      - cert-store:/cert-store:rw
+
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+
+        touch /cert-store/leHTTP01_staging.json
+        touch /cert-store/leHTTP01.json
+        touch /cert-store/leHTTP01_ISRG.json
+        touch /cert-store/leHTTP01_ec.json
+
+        chown -R 65532:65532 /cert-store
+        chmod 700 /cert-store
+        chmod 600 /cert-store/*.json
+
+        ls -lan /cert-store
+
+volumes:
+  cert-store:
+
+networks:
+  proxy-frontend:
+    driver: bridge
