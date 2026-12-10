@@ -13,6 +13,7 @@ services:
     stdin_open: false
     security_opt:
       - no-new-privileges:true
+      - seccomp=./security/seccomp-traefik.json
     user: "65532:65532"
     stop_grace_period: 30s
     cap_drop:

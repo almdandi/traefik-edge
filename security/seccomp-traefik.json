@@ -1,0 +1,391 @@
+{
+  "defaultAction": "SCMP_ACT_ERRNO",
+  "defaultErrnoRet": 1,
+  "architectures": [
+    "SCMP_ARCH_X86_64"
+  ],
+  "syscalls": [
+    {
+      "names": [
+        "futex",
+        "nanosleep",
+        "sched_yield",
+        "sched_getaffinity",
+        "munmap",
+        "madvise",
+        "rt_sigaction",
+        "rt_sigprocmask",
+        "rt_sigreturn",
+        "sigaltstack",
+        "tgkill",
+        "getpid",
+        "gettid",
+        "arch_prctl",
+        "getrandom",
+        "prlimit64",
+        "uname",
+        "restart_syscall",
+        "clock_gettime",
+        "gettimeofday",
+        "exit",
+        "exit_group"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "Go runtime: threads, memory, signals, time"
+    },
+    {
+      "names": [
+        "mmap"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "W^X: no executable mappings at runtime (PROT_EXEC=0x4 must be clear)",
+      "args": [
+        {
+          "index": 2,
+          "value": 4,
+          "valueTwo": 0,
+          "op": "SCMP_CMP_MASKED_EQ"
+        }
+      ]
+    },
+    {
+      "names": [
+        "epoll_create1",
+        "epoll_ctl",
+        "epoll_pwait",
+        "eventfd2",
+        "pipe2"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "Go netpoller / event notification"
+    },
+    {
+      "names": [
+        "openat",
+        "close",
+        "read",
+        "write",
+        "pread64",
+        "pwrite64",
+        "writev",
+        "lseek",
+        "fstat",
+        "newfstatat",
+        "statx",
+        "statfs",
+        "getdents64",
+        "fcntl",
+        "readlinkat",
+        "getcwd",
+        "faccessat",
+        "faccessat2",
+        "fsync",
+        "ftruncate",
+        "fchmod",
+        "fchmodat",
+        "unlinkat",
+        "renameat",
+        "mkdirat",
+        "inotify_init1",
+        "inotify_add_watch",
+        "inotify_rm_watch"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "Files: config, ACME storage (cert-store), /tmp, file-provider watch (inotify)"
+    },
+    {
+      "names": [
+        "connect",
+        "bind",
+        "listen",
+        "accept4",
+        "getsockname",
+        "getpeername",
+        "setsockopt",
+        "getsockopt",
+        "shutdown",
+        "sendto",
+        "recvfrom",
+        "sendmsg",
+        "recvmsg",
+        "sendmmsg",
+        "recvmmsg",
+        "splice",
+        "sendfile"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "Network I/O on already-created sockets (TCP, UDP/QUIC)"
+    },
+    {
+      "names": [
+        "getuid",
+        "geteuid",
+        "getgid",
+        "getegid"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "Identity queries (read-only)"
+    },
+    {
+      "names": [
+        "execve"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "Required by runc to start the container process / healthcheck (exec target is restricted by AppArmor)"
+    },
+    {
+      "names": [
+        "fstatfs"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "Needed by runc between loading this filter and execve()"
+    },
+    {
+      "names": [
+        "epoll_pwait2",
+        "close_range",
+        "clock_nanosleep",
+        "ppoll"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "Reserve for Go/runc updates: variants of calls already allowed above (epoll_pwait, close, nanosleep), not used by Traefik 3.8.1 / Go 1.27"
+    },
+    {
+      "names": [
+        "socket"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "socket(AF_INET, SOCK_STREAM, default) only - no AF_UNIX/AF_NETLINK/AF_PACKET, no raw/SCTP/MPTCP sockets",
+      "args": [
+        {
+          "index": 0,
+          "value": 2,
+          "op": "SCMP_CMP_EQ"
+        },
+        {
+          "index": 1,
+          "value": 15,
+          "valueTwo": 1,
+          "op": "SCMP_CMP_MASKED_EQ"
+        },
+        {
+          "index": 2,
+          "value": 0,
+          "op": "SCMP_CMP_EQ"
+        }
+      ]
+    },
+    {
+      "names": [
+        "socket"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "socket(AF_INET, SOCK_STREAM, IPPROTO_TCP) only - no AF_UNIX/AF_NETLINK/AF_PACKET, no raw/SCTP/MPTCP sockets",
+      "args": [
+        {
+          "index": 0,
+          "value": 2,
+          "op": "SCMP_CMP_EQ"
+        },
+        {
+          "index": 1,
+          "value": 15,
+          "valueTwo": 1,
+          "op": "SCMP_CMP_MASKED_EQ"
+        },
+        {
+          "index": 2,
+          "value": 6,
+          "op": "SCMP_CMP_EQ"
+        }
+      ]
+    },
+    {
+      "names": [
+        "socket"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "socket(AF_INET, SOCK_DGRAM, default) only - no AF_UNIX/AF_NETLINK/AF_PACKET, no raw/SCTP/MPTCP sockets",
+      "args": [
+        {
+          "index": 0,
+          "value": 2,
+          "op": "SCMP_CMP_EQ"
+        },
+        {
+          "index": 1,
+          "value": 15,
+          "valueTwo": 2,
+          "op": "SCMP_CMP_MASKED_EQ"
+        },
+        {
+          "index": 2,
+          "value": 0,
+          "op": "SCMP_CMP_EQ"
+        }
+      ]
+    },
+    {
+      "names": [
+        "socket"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP) only - no AF_UNIX/AF_NETLINK/AF_PACKET, no raw/SCTP/MPTCP sockets",
+      "args": [
+        {
+          "index": 0,
+          "value": 2,
+          "op": "SCMP_CMP_EQ"
+        },
+        {
+          "index": 1,
+          "value": 15,
+          "valueTwo": 2,
+          "op": "SCMP_CMP_MASKED_EQ"
+        },
+        {
+          "index": 2,
+          "value": 17,
+          "op": "SCMP_CMP_EQ"
+        }
+      ]
+    },
+    {
+      "names": [
+        "socket"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "socket(AF_INET6, SOCK_STREAM, default) only - no AF_UNIX/AF_NETLINK/AF_PACKET, no raw/SCTP/MPTCP sockets",
+      "args": [
+        {
+          "index": 0,
+          "value": 10,
+          "op": "SCMP_CMP_EQ"
+        },
+        {
+          "index": 1,
+          "value": 15,
+          "valueTwo": 1,
+          "op": "SCMP_CMP_MASKED_EQ"
+        },
+        {
+          "index": 2,
+          "value": 0,
+          "op": "SCMP_CMP_EQ"
+        }
+      ]
+    },
+    {
+      "names": [
+        "socket"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP) only - no AF_UNIX/AF_NETLINK/AF_PACKET, no raw/SCTP/MPTCP sockets",
+      "args": [
+        {
+          "index": 0,
+          "value": 10,
+          "op": "SCMP_CMP_EQ"
+        },
+        {
+          "index": 1,
+          "value": 15,
+          "valueTwo": 1,
+          "op": "SCMP_CMP_MASKED_EQ"
+        },
+        {
+          "index": 2,
+          "value": 6,
+          "op": "SCMP_CMP_EQ"
+        }
+      ]
+    },
+    {
+      "names": [
+        "socket"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "socket(AF_INET6, SOCK_DGRAM, default) only - no AF_UNIX/AF_NETLINK/AF_PACKET, no raw/SCTP/MPTCP sockets",
+      "args": [
+        {
+          "index": 0,
+          "value": 10,
+          "op": "SCMP_CMP_EQ"
+        },
+        {
+          "index": 1,
+          "value": 15,
+          "valueTwo": 2,
+          "op": "SCMP_CMP_MASKED_EQ"
+        },
+        {
+          "index": 2,
+          "value": 0,
+          "op": "SCMP_CMP_EQ"
+        }
+      ]
+    },
+    {
+      "names": [
+        "socket"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP) only - no AF_UNIX/AF_NETLINK/AF_PACKET, no raw/SCTP/MPTCP sockets",
+      "args": [
+        {
+          "index": 0,
+          "value": 10,
+          "op": "SCMP_CMP_EQ"
+        },
+        {
+          "index": 1,
+          "value": 15,
+          "valueTwo": 2,
+          "op": "SCMP_CMP_MASKED_EQ"
+        },
+        {
+          "index": 2,
+          "value": 17,
+          "op": "SCMP_CMP_EQ"
+        }
+      ]
+    },
+    {
+      "names": [
+        "clone"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "Threads only: CLONE_THREAD must be set and no CLONE_NEW* namespace flag - no fork(), no child processes",
+      "args": [
+        {
+          "index": 0,
+          "value": 2114125824,
+          "valueTwo": 65536,
+          "op": "SCMP_CMP_MASKED_EQ"
+        }
+      ]
+    },
+    {
+      "names": [
+        "prctl"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "comment": "Only PR_SET_VMA (Go runtime labels its anonymous mappings)",
+      "args": [
+        {
+          "index": 0,
+          "value": 1398164801,
+          "op": "SCMP_CMP_EQ"
+        }
+      ]
+    },
+    {
+      "names": [
+        "clone3"
+      ],
+      "action": "SCMP_ACT_ERRNO",
+      "errnoRet": 38,
+      "comment": "ENOSYS so callers fall back to clone(), whose flags can be filtered"
+    }
+  ]
+}
