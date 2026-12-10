@@ -29,7 +29,16 @@ providers:
     directory: /etc/traefik/dynamic
     watch: true
 
-accessLog: {}
+# One JSON object per request on stdout. Request headers are not logged,
+# except the two below. Size and rotation: logging section in compose.yml.
+accessLog:
+  format: json
+  fields:
+    headers:
+      defaultMode: drop
+      names:
+        User-Agent: keep
+        Referer: keep
 
 entryPoints:
   web:
