@@ -82,10 +82,11 @@ entryPoints:
       # dynamic/middlewares.yaml
       middlewares:
         - standard-chain@file
-      # Every router is HTTPS and gets a certificate for the hosts in its
-      # rule. A router can pick another resolver with tls.certResolver.
-      tls:
-        certResolver: leHTTP01
+      # Every router on this entry point is TLS-only, also when its service
+      # file has no tls section. The certificate resolver is chosen per service
+      # (tls.certResolver): a forgotten one fails closed, the handshake is
+      # refused because of sniStrict.
+      tls: {}
   traefik:
     address: "127.0.0.1:8082"
     asDefault: false
