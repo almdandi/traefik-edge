@@ -26,7 +26,9 @@ services:
       - "172.25.22.1:80:80"
       - "172.25.22.1:443:443"
       - "172.25.22.1:443:443/udp"
-      - "172.25.22.1:8510:8510"
+      # Additional public ports are mapped to websecure (443) in the container.
+      # Routing is by host name, so the service file needs nothing extra.
+      - "172.25.22.1:8510:443"     # K+ Mobil app
     environment:
       # Only used by the leDNS resolver (acme-dns). Set the URL of your
       # acme-dns server; the account file is created on first use.

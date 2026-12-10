@@ -2,6 +2,10 @@
 # run "docker compose up -d", which rebuilds the image and recreates Traefik.
 # Traefik ignores TRAEFIK_* environment variables and flags while this file
 # exists.
+#
+# Public entry points are web (80) and websecure (443) only. A service that
+# must be reachable on another port does not need a new entry point: publish
+# the port in compose.yml and map it to 443, e.g. "8510:443".
 
 global:
   checkNewVersion: false
