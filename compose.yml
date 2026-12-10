@@ -30,12 +30,14 @@ services:
         condition: service_started
         required: false
     ports:
-      - "172.25.22.1:80:80"
-      - "172.25.22.1:443:443"
-      - "172.25.22.1:443:443/udp"
+      # EDGE_BIND_IP: address of this node the ports are published on, from
+      # .env. 0.0.0.0 publishes them on every IPv4 address of the node.
+      - "${EDGE_BIND_IP:?set EDGE_BIND_IP in .env, see .env.example}:80:80"
+      - "${EDGE_BIND_IP}:443:443"
+      - "${EDGE_BIND_IP}:443:443/udp"
       # Additional public ports are mapped to websecure (443) in the container.
       # Routing is by host name, so the service file needs nothing extra.
-      - "172.25.22.1:8510:443"     # K+ Mobil app
+      - "${EDGE_BIND_IP}:8510:443"     # K+ Mobil app
     environment:
       # Traefik has no direct internet access. Its HTTPS requests to the ACME
       # CA and the acme-dns server go through the forward proxy below, or
