@@ -61,40 +61,10 @@ services:
         max-size: "20m"
         max-file: "5"
 
-  init-acme:
-    image: alpine:3
-    user: "0:0"
-    read_only: true
-    restart: "no"
-    network_mode: none
-    profiles: ["init"]
-
-    security_opt:
-      - no-new-privileges:true
-
-    volumes:
-      - cert-store:/cert-store:rw
-
-    command:
-      - /bin/sh
-      - -ec
-      - |
-        umask 077
-
-        touch /cert-store/leHTTP01_staging.json
-        touch /cert-store/leHTTP01.json
-        touch /cert-store/leHTTP01_ISRG.json
-        touch /cert-store/leHTTP01_ec.json
-        touch /cert-store/leTLSALPN.json
-        touch /cert-store/leDNS.json
-
-        chown -R 65532:65532 /cert-store
-        chmod 700 /cert-store
-        chmod 600 /cert-store/*.json
-
-        ls -lan /cert-store
-
 volumes:
+  # Created empty; it takes owner and mode (65532, 0700) from the directory in
+  # the image, and Traefik creates the ACME files itself. A bind mount instead
+  # of a named volume would need "chown 65532:65532" and "chmod 700" by hand.
   cert-store:
 
 networks:
