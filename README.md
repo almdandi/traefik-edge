@@ -33,44 +33,153 @@ automatically.
 | `security/apparmor/` | AppArmor profiles, one per container |
 | `security/egress/` | firewall for the outgoing connections of both containers |
 
-## Set up a node
+## Installation
 
-Needs Docker with the compose plugin, AppArmor, `nftables` and `python3-yaml`.
+### Requirements
 
-1. Load the two AppArmor profiles. The containers do not start without them.
+| Area | Requirement |
+|---|---|
+| Host | Ubuntu VM or LXC container with systemd. Developed and tested in an Ubuntu 26.04 LXC on Proxmox. |
+| Proxmox LXC | Docker must run in the container. That needs the `nesting` feature, and `keyctl` for an unprivileged container. |
+| Software | Docker Engine with the compose plugin (2.20 or newer), `apparmor`, `nftables`, `python3-yaml`, `git` |
+| Inbound | TCP 80, TCP 443 and UDP 443 from the internet reach the node, plus every additional port published in `compose.yml` |
+| Outbound | the internal reverse proxy (IP and port); TCP 443 to the internet for the ACME CA and for pulling the images; DNS |
+| DNS | the public host names of the services point to the public address of the node |
+
+The firewall in front of the node (DMZ firewall, Proxmox firewall) should
+allow exactly the inbound and outbound connections above. The egress filter
+installed below enforces the outbound part on the node itself as a second
+line.
+
+```sh
+sudo apt install apparmor nftables python3-yaml git
+```
+
+Docker: <https://docs.docker.com/engine/install/ubuntu/>
+
+### Steps
+
+1. Get the repository. Use a path without spaces and keep it: the egress
+   filter remembers where the service files are.
 
    ```sh
-   sudo install -m 0644 security/apparmor/traefik-edge security/apparmor/smokescreen-edge /etc/apparmor.d/
-   sudo apparmor_parser -r /etc/apparmor.d/traefik-edge /etc/apparmor.d/smokescreen-edge
+   sudo git clone <repository-url> /opt/traefik-edge
+   sudo chown -R "$USER": /opt/traefik-edge
+   cd /opt/traefik-edge
    ```
 
-2. Create `.env` from `.env.example`. All values may stay empty.
+2. Prepare the host. The script checks the requirements, loads the two
+   AppArmor profiles, installs the egress filter and creates `.env`. It starts
+   nothing and can be run again at any time.
+
+   ```sh
+   sudo ./setup.sh
+   ```
+
+3. Check `.env`.
 
    | Variable | Meaning |
    |---|---|
-   | `ACME_EMAIL` | contact address for the ACME accounts |
+   | `EDGE_BIND_IP` | address of the node the public ports are published on. `0.0.0.0` is every IPv4 address; set one address if the node has several. |
+   | `ACME_EMAIL` | contact address for the ACME accounts, may stay empty |
    | `ACME_DNS_API_BASE` | URL of the acme-dns server, only for the `leDNS` resolver |
-   | `ACME_PROXY_URL`, `ACME_PROXY_REPLICAS` | only to use a forward proxy outside of this host, see [below](#use-another-forward-proxy) |
+   | `ACME_PROXY_URL`, `ACME_PROXY_REPLICAS` | only to use a forward proxy outside of this node, see [below](#use-another-forward-proxy) |
    | `ACME_NO_PROXY` | networks of HTTPS backends, if they are not in the private ranges |
 
-3. Set the public address of this node in the `ports` section of
-   `compose.yml`. The file ships with `172.25.22.1`.
-
-4. Install the egress filter (details in
-   [security/egress/README.md](security/egress/README.md)).
-
-   ```sh
-   sudo security/egress/install.sh
-   ```
-
-5. Build and start. This pulls the official Traefik image for the build and
-   the Smokescreen image, so the node needs access to Docker Hub and ghcr.io
-   for it.
+4. Build and start. This pulls the official Traefik image for the build and
+   the Smokescreen image.
 
    ```sh
    docker compose up -d
-   docker compose ps        # STATUS must become "healthy"
    ```
+
+5. Check the result.
+
+   | Command | Expected |
+   |---|---|
+   | `docker compose ps` | `traefik` is `healthy`, `acme-proxy` is `Up` |
+   | `docker inspect -f '{{.AppArmorProfile}}' traefik` | `traefik-edge` |
+   | `sudo nft list table inet traefik_edge_egress` | a table with the chains `egress` and `proxy_egress` |
+   | `curl -sI http://<node>/` | `308 Permanent Redirect` to `https://` |
+   | `curl -k https://<node>/` | TLS error `unrecognized name`. This is correct: no service is published yet, and unknown host names are refused. |
+   | `docker compose logs traefik` | no lines with `ERR` |
+
+6. Publish the first service, see the next section. Use `leHTTP01Staging`
+   until a certificate is issued, then switch to `leHTTP01`.
+
+What `setup.sh` does can also be done by hand: the header of
+`security/apparmor/traefik-edge` shows how to load a profile, and
+[security/egress/README.md](security/egress/README.md) describes the filter.
+
+### After an update of the repository
+
+```sh
+git pull
+sudo ./setup.sh
+docker compose up -d --force-recreate
+```
+
+If the update adds or renames networks, run `docker compose down` before
+`docker compose up -d`.
+
+### Notes for an LXC container
+
+- AppArmor denials and the reject log of the egress filter are written to the
+  kernel log, which is only visible on the Proxmox host. For the filter log
+  the host may need `sysctl net.netfilter.nf_log_all_netns=1`.
+- `net.ipv4.ip_forward` must be 1 in the container. Docker sets it when it
+  starts; `setup.sh` warns if it is not.
+- The ports are published on IPv4 only.
+
+## Connect the internal reverse proxy
+
+The edge forwards every published host name to the internal reverse proxy.
+One service file per host name, or one with several names in the rule:
+
+```yaml
+http:
+  routers:
+    intranet:
+      rule: "Host(`app.example.com`) || Host(`shop.example.com`)"
+      service: internal-proxy
+      tls:
+        certResolver: leHTTP01Staging
+
+  services:
+    internal-proxy:
+      loadBalancer:
+        serversTransport: internal-proxy
+        servers:
+          - url: "https://10.0.0.10:443"
+
+  serversTransports:
+    internal-proxy:
+      # A name the certificate of the internal proxy is valid for
+      serverName: app.example.com
+```
+
+The request keeps its `Host` header, so the internal proxy routes it as
+before. Three things change for the internal proxy:
+
+- **Client address.** It sees the edge as the client. Let it trust
+  `X-Forwarded-For` and the other `X-Forwarded-*` headers from the address of
+  the edge, and from nowhere else. In Traefik that is
+  `entryPoints.<name>.forwardedHeaders.trustedIPs`. Without it, its logs,
+  rate limits and IP allow lists work on the address of the edge.
+- **Its own certificates.** ACME challenges for the public host names now
+  arrive at the edge. An internal proxy that gets its certificates with
+  HTTP-01 or TLS-ALPN-01 can no longer renew them. Use DNS-01 or a
+  certificate of an internal CA there (with `rootCAs`, see
+  [HTTPS backend](#https-backend)).
+- **Redirects.** Use its HTTPS port as the backend. Its HTTP port usually
+  redirects to HTTPS, which the client would follow in a loop.
+
+### Test a node before switching DNS
+
+HTTP-01 and TLS-ALPN-01 only work when the public DNS name already points to
+the node. To test before the switch, publish a separate test host name that
+points to the new node, with `leHTTP01Staging`. `leDNS` works without inbound
+access.
 
 ## Publish a service
 
@@ -167,7 +276,7 @@ port needs no new entry point: publish the port in `compose.yml` and map it to
 
 ```yaml
     ports:
-      - "172.25.22.1:8510:443"
+      - "${EDGE_BIND_IP}:8510:443"
 ```
 
 Routing is by host name, so the service file stays the same. The service must
@@ -204,7 +313,9 @@ binary), pinned by digest. It runs with the same container settings, its own
 seccomp profile (72 system calls) and its own AppArmor profile, under which it
 cannot write any file. It publishes no port. The egress filter lets it open
 TCP 443 to public addresses only, and Smokescreen itself tunnels only to the
-names in `config/acme-proxy/acl.yaml` and never to a private address.
+names in `config/acme-proxy/acl.yaml` and never to a private address. The
+name list knows no ports, so the limit to port 443 comes from the egress
+filter alone.
 
 Consequences:
 
@@ -299,7 +410,8 @@ automated test for this in the repository yet.
 
 | Symptom | Likely cause |
 |---|---|
-| Container does not start and the error mentions AppArmor | the AppArmor profiles are not loaded (step 1) |
+| `docker compose` reports `required variable EDGE_BIND_IP is missing` | there is no `.env`, or it lacks the value (step 3) |
+| Container does not start and the error mentions AppArmor | the AppArmor profiles are not loaded (step 2) |
 | No certificate, Traefik logs `Request rejected by proxy` | the host is not in `config/acme-proxy/acl.yaml`, or the proxy was not restarted after a change |
 | No certificate, Traefik logs a proxy connection error | the `acme-proxy` container is not running, or `ACME_PROXY_URL` is wrong |
 | TLS handshake fails for a new service | no `tls.certResolver` in the router, or the host name does not match the rule |

@@ -17,7 +17,9 @@
 # Update: change TRAEFIK_VERSION and TRAEFIK_DIGEST together, e.g.
 #   docker pull traefik:vX.Y.Z
 #   docker image inspect traefik:vX.Y.Z --format '{{index .RepoDigests 0}}'
-# then rebuild and run the profile tests before deploying.
+# then rebuild and check the result on a test node first ("Update Traefik" in
+# README.md): a new Go version can need system calls or files that the seccomp
+# and AppArmor profiles do not allow yet.
 
 ARG TRAEFIK_VERSION=v3.8.1
 ARG TRAEFIK_DIGEST=sha256:e7db1d52872c35deece0a5094549bd49ff8f63f940b88b92b9fc6a48a80c729a

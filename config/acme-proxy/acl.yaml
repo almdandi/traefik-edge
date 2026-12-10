@@ -1,6 +1,7 @@
 ---
 # Host names Traefik may reach through the proxy. Everything else is refused,
-# and so is a listed name that resolves to a private address. Read at start:
+# and so is a listed name that resolves to a private address. The list knows
+# no ports; the egress filter limits the proxy to TCP 443. Read at start:
 # after a change run
 #   docker compose restart acme-proxy
 version: v1

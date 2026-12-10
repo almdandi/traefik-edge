@@ -53,6 +53,10 @@ allowed.
 
 ## Install
 
+`setup.sh` in the root of the repository runs the install script below
+together with the other host preparation. Use the script here directly for
+other options.
+
 Needs `nftables` and `python3-yaml`.
 
 Docker, with the three bridge names from `compose.yml`:
