@@ -32,9 +32,10 @@ http:
 
   # Only for an HTTPS backend. serverName is the host name the backend's
   # certificate is issued for; it is also sent as SNI. rootCAs is needed when
-  # the certificate is not signed by a public CA.
+  # the certificate is not signed by a public CA: put the CA certificate into
+  # config/certs, which is /etc/traefik/certs in the container.
   # serversTransports:
   #   myapp:
   #     serverName: app.internal
   #     rootCAs:
-  #       - /etc/traefik/dynamic/certs/internal-ca.pem
+  #       - /etc/traefik/certs/internal-ca.pem

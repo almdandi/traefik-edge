@@ -49,6 +49,8 @@ services:
       ACME_DNS_STORAGE_PATH: /etc/traefik/cert-store/acme-dns.json
     volumes:
       - ./config/dynamic/:/etc/traefik/dynamic/:ro
+      # CA certificates of HTTPS backends (rootCAs in a serversTransport)
+      - ./config/certs/:/etc/traefik/certs/:ro
       - cert-store:/etc/traefik/cert-store/:rw
     tmpfs:
       - /tmp:size=50m,mode=1777,noexec,nosuid,nodev

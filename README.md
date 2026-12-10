@@ -27,6 +27,7 @@ automatically.
 | `compose.yml` | the two containers: ports, networks, hardening options, limits |
 | `image/` | scratch image with the Traefik binary and the static configuration |
 | `config/dynamic/` | service files, TLS options, middlewares (mounted read-only) |
+| `config/certs/` | CA certificates of HTTPS backends (mounted read-only) |
 | `config/acme-proxy/` | configuration of the forward proxy and its list of allowed host names |
 | `security/seccomp-*.json` | system call allowlists, one per container |
 | `security/apparmor/` | AppArmor profiles, one per container |
@@ -107,8 +108,9 @@ Rules for service files:
 For a backend that speaks HTTPS, set `serverName` to the host name its
 certificate is issued for. Traefik sends it as SNI and checks the certificate
 against it, although the URL holds an IP address. `rootCAs` is needed when the
-certificate is not signed by a public CA. Put the CA file below
-`config/dynamic`, which is `/etc/traefik/dynamic` in the container.
+certificate is not signed by a public CA. Put the CA certificate into
+`config/certs`, which is mounted read-only as `/etc/traefik/certs`. Only CA
+certificates belong there, no private keys.
 
 ```yaml
 http:
@@ -123,7 +125,7 @@ http:
     internal-proxy:
       serverName: proxy.internal
       rootCAs:
-        - /etc/traefik/dynamic/certs/internal-ca.pem
+        - /etc/traefik/certs/internal-ca.pem
 ```
 
 ### Certificate resolvers

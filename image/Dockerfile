@@ -8,6 +8,7 @@
 #   /etc/passwd, /etc/group             only the nonroot user 65532
 #   /etc/traefik/traefik.yaml           static configuration (image/traefik.yaml)
 #   /etc/traefik/dynamic/               mount point for the dynamic configuration
+#   /etc/traefik/certs/                 mount point for CA certificates of backends
 #   /etc/traefik/cert-store/            owned by 65532, mode 0700 (an empty named
 #                                       volume mounted here inherits this)
 #   /tmp/                               mount point for the tmpfs
@@ -27,7 +28,7 @@ ARG ACME_EMAIL=""
 COPY traefik.yaml /rootfs/etc/traefik/traefik.yaml
 # Only copies local files: no network access during the build.
 RUN --network=none set -eux; \
-    mkdir -p /rootfs/usr/local/bin /rootfs/etc/ssl/certs /rootfs/etc/traefik/cert-store /rootfs/etc/traefik/dynamic /rootfs/tmp; \
+    mkdir -p /rootfs/usr/local/bin /rootfs/etc/ssl/certs /rootfs/etc/traefik/cert-store /rootfs/etc/traefik/dynamic /rootfs/etc/traefik/certs /rootfs/tmp; \
     sed -i "s|__ACME_EMAIL__|${ACME_EMAIL}|g" /rootfs/etc/traefik/traefik.yaml; \
     ! grep -q '__[A-Z_]*__' /rootfs/etc/traefik/traefik.yaml; \
     chmod 0444 /rootfs/etc/traefik/traefik.yaml; \

@@ -1,0 +1,2 @@
+# CA certificates of HTTPS backends, referenced as /etc/traefik/certs/<file>
+# in rootCAs of a serversTransport. No private keys.
