@@ -6,7 +6,7 @@ Everything runs in GitHub: Actions on GitHub-hosted runners, images in
 ```
 Renovate PR --> CI: build, scan, profile test --> merge --> candidate-<sha>
                                                                |
-                          Go version as in "latest"?  yes -----+--> latest, vX.Y.Z
+                          Go release as in "latest"?  yes -----+--> latest, vX.Y.Z
                                                       no: workflow "Release" by hand
 node: update/traefik-edge-update --> pull latest --> trial start --> switch
 ```
@@ -55,8 +55,14 @@ changed.
 | Job | What it does | Red when |
 |---|---|---|
 | Build, scan, profile test | builds the image; `govulncheck -mode=binary` and Trivy; `tests/smoke/run.sh` | see below |
-| Go version unchanged | pull requests only: compares the Go version of the Traefik binary with the one of the base branch | it changed. The pull request also gets the label `profiltest-noetig`. |
-| Candidate and release | `master` only, after the first job passed: pushes `candidate-<sha>`, releases it if the Go version is the one of `latest`, removes old candidates | - |
+| Go release unchanged | pull requests only: compares the Go version of the Traefik binary with the one of the base branch | the Go release changed (go1.27 → go1.28). The pull request also gets the label `profiltest-noetig`. |
+| Candidate and release | `master` only, after the first job passed: pushes `candidate-<sha>`, releases it if the Go release is the one of `latest`, removes old candidates | - |
+
+**Go version.** A patch release of Go (go1.27.4 → go1.27.5) is treated like
+any other change: the profile test decides, and the summary of the job names
+both versions. Go security fixes arrive this way, so they are not held up.
+Only a new Go release needs you, because that is where the runtime starts to
+use other system calls.
 
 **Vulnerabilities.** The summary of the run lists every finding.
 
@@ -85,20 +91,21 @@ control runs with deliberately broken profiles prove that denials are visible
 in the kernel log of the runner.
 
 This is a quick test on the kernel and the Docker of the GitHub runner. It
-does not replace a check on a real node when the Go version changes.
+does not replace a check on a real node when the Go release changes.
 
 ## Release (`.github/workflows/release.yml`)
 
 Started by hand (Actions → Release → Run workflow). Needed for the first
-release and whenever the Go version changed.
+release and whenever the Go release changed.
 
 | Input | Meaning |
 |---|---|
 | `candidate` | commit SHA of the candidate |
 | `profiltest_lokal_ok` | you checked this candidate with the profiles on a node |
 
-If the Go version of the candidate differs from the one of `latest`, or there
-is no `latest` yet, the workflow stops unless `profiltest_lokal_ok` is set.
+If the Go release of the candidate differs from the one of `latest`, or
+there is no `latest` yet, the workflow stops unless `profiltest_lokal_ok` is
+set.
 It sets `latest` and `vX.Y.Z` on the image of the candidate with
 `docker buildx imagetools create`; nothing is built again. To go back to an
 older release, run it with the SHA of an older candidate.
@@ -133,8 +140,8 @@ start sees a failing Traefik, but not a denial that Traefik survives.
 
 ## Label `profiltest-noetig`
 
-The pull request brings a Traefik that is built with another Go version. The
-check "Go version unchanged" is red on purpose; the summary of that job shows
+The pull request brings a Traefik that is built with a new Go release. The
+check "Go release unchanged" is red on purpose; the summary of that job shows
 the old and the new version and links the Go release notes.
 
 1. Look at the job "Build, scan, profile test". If the profile test is red,

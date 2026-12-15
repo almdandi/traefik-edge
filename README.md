@@ -426,18 +426,18 @@ Updates are automatic as long as nothing looks risky.
    profiles: certificate from a test CA, requests over HTTP/2 and HTTP/3,
    reload, restart. Any AppArmor denial or unexpected refused system call
    fails the test.
-3. If the tests pass and Traefik is built with the same Go version as before,
-   Renovate merges the pull request, and the CI releases the image as
-   `latest`.
+3. If the tests pass and Traefik is built with the same Go release as before
+   (a patch release such as go1.27.4 → go1.27.5 counts as the same), Renovate
+   merges the pull request, and the CI releases the image as `latest`.
 4. On each node `update/traefik-edge-update` (by hand or by the nightly
    timer) pulls `latest`, checks that the node has the profiles the image was
    tested with, starts it in a second container without published ports and,
    if that becomes healthy, recreates the Traefik container. If the new
    container does not become healthy, the previous image is started again.
 
-A new Go version can need a system call or a file that the profiles do not
-allow yet. Such a pull request gets the label `profiltest-noetig` and is
-neither merged nor released automatically. What to do then:
+A new Go release (go1.27 → go1.28) can need a system call or a file that the
+profiles do not allow yet. Such a pull request gets the label
+`profiltest-noetig` and is neither merged nor released automatically. What to do then:
 [docs/ci.md](docs/ci.md#label-profiltest-noetig).
 
 ```sh
