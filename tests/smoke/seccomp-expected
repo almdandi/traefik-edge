@@ -1,0 +1,7 @@
+# System calls that the seccomp profiles refuse on purpose and that the
+# processes survive. tests/smoke/run.sh fails on every refused call that is
+# not listed here.
+#
+#   <process name (comm)> <system call>   # reason
+#
+# Remove a line when the call no longer appears: the test reports that.

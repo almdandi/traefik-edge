@@ -26,12 +26,15 @@ automatically.
 |---|---|
 | `compose.yml` | the two containers: ports, networks, hardening options, limits |
 | `image/` | scratch image with the Traefik binary and the static configuration |
+| `update/` | pulls a released image and starts it after a trial start on the node |
 | `config/dynamic/` | service files, TLS options, middlewares (mounted read-only) |
 | `config/certs/` | CA certificates of HTTPS backends (mounted read-only) |
 | `config/acme-proxy/` | configuration of the forward proxy and its list of allowed host names |
 | `security/seccomp-*.json` | system call allowlists, one per container |
 | `security/apparmor/` | AppArmor profiles, one per container |
 | `security/egress/` | firewall for the outgoing connections of both containers |
+| `tests/smoke/` | quick test of an image with the seccomp and AppArmor profiles |
+| `.github/`, `renovate.json` | build, test and release of the image, see [docs/ci.md](docs/ci.md) |
 
 ## Installation
 
@@ -41,7 +44,8 @@ automatically.
 |---|---|
 | Host | Ubuntu VM or LXC container with systemd. Developed and tested in an Ubuntu 26.04 LXC on Proxmox. |
 | Proxmox LXC | Docker must run in the container. That needs the `nesting` feature, and `keyctl` for an unprivileged container. |
-| Software | Docker Engine with the compose plugin (2.20 or newer), `apparmor`, `nftables`, `python3-yaml`, `git` |
+| Software | Docker Engine with the compose plugin (2.24 or newer), `apparmor`, `nftables`, `python3-yaml`, `git` |
+| Registry | read access to the image in ghcr.io: a personal access token (classic) with the scope `read:packages` |
 | Inbound | TCP 80, TCP 443 and UDP 443 from the internet reach the node, plus every additional port published in `compose.yml` |
 | Outbound | the internal reverse proxy (IP and port); TCP 443 to the internet for the ACME CA and for pulling the images; DNS |
 | DNS | the public host names of the services point to the public address of the node |
@@ -83,16 +87,24 @@ Docker: <https://docs.docker.com/engine/install/ubuntu/>
    | Variable | Meaning |
    |---|---|
    | `EDGE_BIND_IP` | address of the node the public ports are published on. `0.0.0.0` is every IPv4 address; set one address if the node has several. |
-   | `ACME_EMAIL` | contact address for the ACME accounts, may stay empty |
+   | `EDGE_IMAGE` | image of this repository in the registry, `ghcr.io/<owner>/traefik-edge:latest` |
    | `ACME_DNS_API_BASE` | URL of the acme-dns server, only for the `leDNS` resolver |
    | `ACME_PROXY_URL`, `ACME_PROXY_REPLICAS` | only to use a forward proxy outside of this node, see [below](#use-another-forward-proxy) |
    | `ACME_NO_PROXY` | networks of HTTPS backends, if they are not in the private ranges |
 
-4. Build and start. This pulls the official Traefik image for the build and
-   the Smokescreen image.
+4. Log in to the registry and start. The script pulls the released image,
+   tests it on this node in a second container without published ports, and
+   only then starts the stack with it.
 
    ```sh
-   docker compose up -d
+   sudo docker login ghcr.io          # user name and the access token
+   sudo update/traefik-edge-update
+   ```
+
+   To let the node follow new releases by itself, install the nightly timer:
+
+   ```sh
+   sudo update/install.sh
    ```
 
 5. Check the result.
@@ -353,8 +365,21 @@ Nothing in it belongs in this repository.
 
 ### Change the static configuration
 
-Edit `image/traefik.yaml` or `.env`, then run `docker compose up -d`. The image
-is rebuilt and the container recreated.
+`image/traefik.yaml` is part of the image. Commit the change and push it: the
+CI builds and tests a new image and releases it, and the nodes pick it up
+with the next run of `update/traefik-edge-update` (see
+[Update Traefik](#update-traefik)). The contact address for the ACME accounts
+is the repository variable `ACME_EMAIL` in GitHub.
+
+Values in `.env` are read by `docker compose up -d`.
+
+To try a change on a node without the CI, build the image there. This skips
+every test:
+
+```sh
+docker build --build-arg ACME_EMAIL=you@example.com -t traefik-edge:current image/
+docker compose up -d
+```
 
 ### Use another forward proxy
 
@@ -392,22 +417,42 @@ and that a certificate is issued with `leHTTP01Staging`.
 
 ### Update Traefik
 
-1. Get the digest of the new version.
+Updates are automatic as long as nothing looks risky.
+[docs/ci.md](docs/ci.md) describes the workflows in detail.
 
-   ```sh
-   docker pull traefik:vX.Y.Z
-   docker image inspect traefik:vX.Y.Z --format '{{index .RepoDigests 0}}'
-   ```
+1. Renovate opens a pull request that sets `TRAEFIK_VERSION` and
+   `TRAEFIK_DIGEST` in `image/Dockerfile`, seven days after the release.
+2. The CI builds the image and starts it with the seccomp and AppArmor
+   profiles: certificate from a test CA, requests over HTTP/2 and HTTP/3,
+   reload, restart. Any AppArmor denial or unexpected refused system call
+   fails the test.
+3. If the tests pass and Traefik is built with the same Go version as before,
+   Renovate merges the pull request, and the CI releases the image as
+   `latest`.
+4. On each node `update/traefik-edge-update` (by hand or by the nightly
+   timer) pulls `latest`, checks that the node has the profiles the image was
+   tested with, starts it in a second container without published ports and,
+   if that becomes healthy, recreates the Traefik container. If the new
+   container does not become healthy, the previous image is started again.
 
-2. Set `TRAEFIK_VERSION` and `TRAEFIK_DIGEST` in `image/Dockerfile` and the
-   image tag in `compose.yml`.
-3. Run `docker compose up -d` on a test node first.
-4. Check that the container becomes healthy, that a request through a service
-   works and that a certificate is issued with `leHTTP01Staging`.
+A new Go version can need a system call or a file that the profiles do not
+allow yet. Such a pull request gets the label `profiltest-noetig` and is
+neither merged nor released automatically. What to do then:
+[docs/ci.md](docs/ci.md#label-profiltest-noetig).
 
-A new Go version can need a system call that the seccomp profile does not
-allow yet. Traefik then fails at start or in a single function. There is no
-automated test for this in the repository yet.
+```sh
+sudo update/traefik-edge-update                 # update now
+sudo update/traefik-edge-update --trial-only    # pull and test, change nothing
+systemctl status traefik-edge-update.service    # result of the last timer run
+docker image inspect traefik-edge:current --format '{{ json .Config.Labels }}'
+```
+
+Go back to the image that ran before the last update:
+
+```sh
+docker tag traefik-edge:previous traefik-edge:current
+docker compose up -d
+```
 
 ## Troubleshooting
 
@@ -415,6 +460,10 @@ automated test for this in the repository yet.
 |---|---|
 | `docker compose` reports `required variable EDGE_BIND_IP is missing` | there is no `.env`, or it lacks the value (step 3) |
 | Container does not start and the error mentions AppArmor | the AppArmor profiles are not loaded (step 2) |
+| `docker compose up` reports that the image `traefik-edge:current` is missing | no image was installed yet: run `sudo update/traefik-edge-update` (step 4) |
+| The update script cannot pull the image | no registry login for root (`sudo docker login ghcr.io`), or the token expired |
+| The update script says the image was tested with other profiles | the checkout is older or newer than the release: `git pull && sudo ./setup.sh`, then run it again |
+| The update script says the image failed before | it did not become healthy after a switch and is skipped since. Check `docker compose logs traefik`, then `sudo rm /var/lib/traefik-edge-update/failed` to retry |
 | No certificate, Traefik logs `Request rejected by proxy` | the host is not in `config/acme-proxy/acl.yaml`, or the proxy was not restarted after a change |
 | No certificate, Traefik logs a proxy connection error | the `acme-proxy` container is not running, or `ACME_PROXY_URL` is wrong |
 | TLS handshake fails for a new service | no `tls.certResolver` in the router, or the host name does not match the rule |
