@@ -5,3 +5,17 @@
 #   <process name (comm)> <system call>   # reason
 #
 # Remove a line when the call no longer appears: the test reports that.
+
+# Traefik asks at every start whether stdout is a terminal
+# (ioctl(1, TIOCGWINSZ)). In a container without a tty the answer is "no"
+# either way. The profile allows no ioctl at all.
+traefik ioctl
+
+# Go opens listeners with socket(AF_INET, SOCK_STREAM, IPPROTO_MPTCP) first and
+# falls back to TCP. The profile allows TCP and UDP sockets only ("no MPTCP").
+smokescreen socket
+
+# runc resolves paths with openat2 while it sets up the container process and
+# falls back to openat, which the profile allows. Seen for both containers
+# and for docker exec (the healthcheck).
+runc:[2:INIT] openat2
