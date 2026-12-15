@@ -70,6 +70,8 @@ profile smokescreen-edge flags=(attach_disconnected,mediate_deleted) {
   deny /etc/machine-id r,
   deny /var/lib/dbus/machine-id r,
   deny /sys/class/dmi/id/product_uuid r,
+  # The path above is a symbolic link; AppArmor sees the file it points to.
+  deny /sys/devices/virtual/dmi/id/product_uuid r,
   deny @{PROC}/@{pid}/cpuset r,
 
   # ---- Signals --------------------------------------------------------------
