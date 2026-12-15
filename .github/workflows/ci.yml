@@ -1,6 +1,6 @@
 # Builds the image and tests it with the seccomp and AppArmor profiles. On
-# master a tested image becomes a candidate in the registry and, if the Go
-# version is the one of the current release, the release. See docs/ci.md.
+# master a tested image becomes a candidate in the registry and, unless it
+# brings a new Go release (go1.27 -> go1.28), the release. See docs/ci.md.
 name: CI
 
 on:
@@ -150,10 +150,12 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  # Own check on pull requests, so that "tests passed" and "Go version
-  # changed" stay apart: Renovate merges only when both are green.
+  # Own check on pull requests, so that "tests passed" and "new Go release"
+  # stay apart: Renovate merges only when both are green. A patch release of
+  # Go (go1.27.4 -> go1.27.5) passes, a new release (go1.27 -> go1.28) does
+  # not: that is where the runtime starts to use other system calls.
   go-version:
-    name: Go version unchanged
+    name: Go release unchanged
     needs: test
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.test.outputs.go_new != '' && needs.test.outputs.go_old != '' }}
     runs-on: ubuntu-latest
@@ -169,31 +171,35 @@ jobs:
     steps:
       - name: Compare
         run: |
-          if [ "$GO_OLD" = "$GO_NEW" ]; then
-            echo "Go version unchanged: $GO_NEW" >> "$GITHUB_STEP_SUMMARY"
+          # go1.27.4 -> go1.27
+          release() { echo "$1" | sed -E 's/^(go[0-9]+\.[0-9]+).*/\1/'; }
+          if [ "$(release "$GO_OLD")" = "$(release "$GO_NEW")" ]; then
+            if [ "$GO_OLD" = "$GO_NEW" ]; then
+              echo "Go version unchanged: $GO_NEW" >> "$GITHUB_STEP_SUMMARY"
+            else
+              {
+                echo "Go patch release: $GO_OLD → $GO_NEW. No manual check is required for it; the profile test covers it."
+                echo
+                echo "Go release notes: https://go.dev/doc/devel/release#$(release "$GO_NEW").minor"
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
             gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/$LABEL" >/dev/null 2>&1 || true
             exit 0
           fi
-          # go1.27.4 -> go1.27.5: patch release; go1.27.4 -> go1.28.0: new release
-          minor() { echo "$1" | sed -E 's/^(go[0-9]+\.[0-9]+).*/\1/'; }
-          if [ "$(minor "$GO_OLD")" = "$(minor "$GO_NEW")" ]; then
-            notes="https://go.dev/doc/devel/release#$(minor "$GO_NEW").minor"
-          else
-            notes="https://go.dev/doc/$(minor "$GO_NEW")"
-          fi
+          notes="https://go.dev/doc/$(release "$GO_NEW")"
           gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/labels" -f "labels[]=$LABEL" >/dev/null \
             || echo "::warning::could not set the label $LABEL"
           {
-            echo "## The Go version changed: $GO_OLD → $GO_NEW"
+            echo "## New Go release: $GO_OLD → $GO_NEW"
             echo
-            echo "Traefik in this pull request is built with another Go version than on the base branch."
+            echo "Traefik in this pull request is built with a newer Go release than on the base branch."
             echo "A new Go runtime can need system calls or files that the seccomp and AppArmor profiles do not allow yet."
             echo
             echo "- Go release notes: $notes"
             echo "- This check stays red on purpose, so the pull request is not merged automatically."
             echo "- What to do: docs/ci.md, section \"Label profiltest-noetig\"."
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "::error::Go version changed from $GO_OLD to $GO_NEW: check the profiles on a node, see docs/ci.md"
+          echo "::error::New Go release, $GO_OLD to $GO_NEW: check the profiles on a node, see docs/ci.md"
           exit 1
 
   publish:
@@ -233,7 +239,7 @@ jobs:
           echo "Candidate: \`$candidate\`" >> "$GITHUB_STEP_SUMMARY"
           echo >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Release if the Go version is unchanged
+      - name: Release if the Go release is unchanged
         run: .github/scripts/release.sh auto "$GITHUB_SHA"
 
       - name: Remove old candidates

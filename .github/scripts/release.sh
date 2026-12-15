@@ -7,8 +7,10 @@
 #                                        argument is "profiltest_lokal_ok"
 #
 # The Go version of the candidate is compared with the one of the current
-# "latest" (label traefik-edge.go-version). If it differs, or if there is no
-# "latest" yet, the profiles have to be checked on a node first:
+# "latest" (label traefik-edge.go-version). A patch release of Go (go1.27.4 ->
+# go1.27.5) is released like any other change. If the Go release differs
+# (go1.27 -> go1.28), or if there is no "latest" yet, the profiles have to be
+# checked on a node first:
 #   auto    does not release and says so (exit 0, released=false),
 #   manual  releases only with the confirmation, otherwise fails.
 #
@@ -32,6 +34,8 @@ esac
 summary() { echo "$*"; [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$*" >> "$GITHUB_STEP_SUMMARY"; }
 output()  { [ -z "${GITHUB_OUTPUT:-}" ] || echo "$1=$2" >> "$GITHUB_OUTPUT"; }
 label()   { docker image inspect --format "{{ index .Config.Labels \"$2\" }}" "$1"; }
+# go1.27.4 -> go1.27
+go_release() { echo "$1" | sed -E 's/^(go[0-9]+\.[0-9]+).*/\1/'; }
 
 candidate="$image:candidate-${commit:0:7}"
 docker pull --quiet "$candidate" >/dev/null || {
@@ -72,8 +76,8 @@ fi
 
 if [ -z "$old_digest" ]; then
     reason="There is no release yet"
-elif [ "$go_old" != "$go_new" ]; then
-    reason="The Go version changed from ${go_old:-unknown} to $go_new"
+elif [ "$(go_release "$go_old")" != "$(go_release "$go_new")" ]; then
+    reason="The Go release changed from ${go_old:-unknown} to $go_new"
 else
     reason=""
 fi
@@ -81,7 +85,7 @@ fi
 if [ -n "$reason" ] && [ "$confirmed" != true ]; then
     summary "### Not released"
     summary ""
-    summary "$reason. A new Go version can need system calls or files that the seccomp and AppArmor profiles do not allow yet."
+    summary "$reason. A new Go release can need system calls or files that the seccomp and AppArmor profiles do not allow yet."
     summary "Check the candidate \`$candidate\` on a test node (docs/ci.md), then run the workflow **Release** with the commit \`$commit\` and \`profiltest_lokal_ok\` set."
     output released false
     if [ "$mode" = manual ]; then

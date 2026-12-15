@@ -1,6 +1,6 @@
 # Makes a candidate the release by hand. Needed for the first release and
-# whenever the Go version changed; otherwise CI releases by itself. See
-# docs/ci.md.
+# whenever Traefik comes with a new Go release (go1.27 -> go1.28); otherwise
+# CI releases by itself. See docs/ci.md.
 name: Release
 
 on:
@@ -11,7 +11,7 @@ on:
         required: true
         type: string
       profiltest_lokal_ok:
-        description: "I checked this candidate with the profiles on a node (needed when the Go version changed)"
+        description: "I checked this candidate with the profiles on a node (needed for a new Go release)"
         required: false
         type: boolean
         default: false

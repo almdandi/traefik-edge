@@ -43,7 +43,7 @@
       "enabled": false
     },
     {
-      "description": "Traefik: merged by Renovate when all checks are green. A changed Go version makes the check 'Go version unchanged' fail, so such a pull request stays open. No automatic merge for a new major version.",
+      "description": "Traefik: merged by Renovate when all checks are green. A new Go release (go1.27 -> go1.28) makes the check 'Go release unchanged' fail, so such a pull request stays open; a Go patch release does not. No automatic merge for a new major version.",
       "matchManagers": ["custom.regex"],
       "matchDepNames": ["traefik"],
       "matchUpdateTypes": ["minor", "patch", "digest"],
