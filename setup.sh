@@ -13,7 +13,7 @@
 #   4. creates .env from .env.example if there is none yet,
 #   5. adds the host name from ACME_DNS_API_BASE in .env to the name list of
 #      the forward proxy (config/acme-proxy/acl.yaml), if it is missing.
-# Nothing is started. Afterwards: docker compose up -d
+# Nothing is started. Afterwards: sudo update/traefik-edge-update
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -53,7 +53,7 @@ else
     cp "$here/.env.example" "$here/.env"
     chown --reference="$here" "$here/.env"
     chmod 0640 "$here/.env"
-    echo "created .env from .env.example: check EDGE_BIND_IP"
+    echo "created .env from .env.example: check EDGE_BIND_IP and EDGE_IMAGE"
 fi
 
 echo "== acme-dns host in the proxy name list"
@@ -115,6 +115,6 @@ if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" != 1 ]; then
 fi
 
 echo
-echo "Done. Next: docker compose up -d   (in $here)"
+echo "Done. Next: sudo update/traefik-edge-update   (in $here; pulls the image and starts the stack)"
 echo "Containers that are already running use the new AppArmor profiles after"
 echo "docker compose up -d --force-recreate"

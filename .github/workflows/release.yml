@@ -1,0 +1,52 @@
+# Makes a candidate the release by hand. Needed for the first release and
+# whenever the Go version changed; otherwise CI releases by itself. See
+# docs/ci.md.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: "Commit SHA of the candidate (the image candidate-<sha> must exist)"
+        required: true
+        type: string
+      profiltest_lokal_ok:
+        description: "I checked this candidate with the profiles on a node (needed when the Go version changed)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: registry
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate }}
+          CONFIRMED: ${{ inputs.profiltest_lokal_ok }}
+        run: |
+          registry_image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/traefik-edge"
+          echo "REGISTRY_IMAGE=$registry_image" >> "$GITHUB_ENV"
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          REGISTRY_IMAGE=$registry_image .github/scripts/release.sh manual "$CANDIDATE" "$CONFIRMED"
+
+      - name: Remove old candidates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/cleanup-candidates.sh 10 || true

@@ -1,0 +1,12 @@
+# Template, filled in by update/install.sh.
+[Unit]
+Description=Nightly update of the Traefik edge container
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=30min
+# Catch up after a boot if the node was off at that time.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

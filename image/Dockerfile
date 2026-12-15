@@ -14,13 +14,15 @@
 #   /tmp/                               mount point for the tmpfs
 # No shell, no package manager, no entrypoint script, no busybox.
 #
-# Update: change TRAEFIK_VERSION and TRAEFIK_DIGEST together, e.g.
-#   docker pull traefik:vX.Y.Z
-#   docker image inspect traefik:vX.Y.Z --format '{{index .RepoDigests 0}}'
-# then rebuild and check the result on a test node first ("Update Traefik" in
-# README.md): a new Go version can need system calls or files that the seccomp
-# and AppArmor profiles do not allow yet.
+# Update: TRAEFIK_VERSION and TRAEFIK_DIGEST belong together. Renovate reads
+# the comment above them and changes both in one pull request; the CI then
+# tests the new image with the seccomp and AppArmor profiles ("Update Traefik"
+# in README.md, docs/ci.md). By hand:
+#   docker buildx imagetools inspect traefik:vX.Y.Z --format '{{ .Manifest.Digest }}'
+# A new Go version can need system calls or files that the profiles do not
+# allow yet.
 
+# renovate: datasource=docker depName=traefik
 ARG TRAEFIK_VERSION=v3.8.1
 ARG TRAEFIK_DIGEST=sha256:e7db1d52872c35deece0a5094549bd49ff8f63f940b88b92b9fc6a48a80c729a
 

@@ -1,0 +1,33 @@
+# Trial start of a new image, used by update/traefik-edge-update together with
+# compose.yml:
+#   docker compose -p traefik-edge-trial -f compose.yml -f update/compose.trial.yml ...
+#
+# The trial container gets every option of the traefik service in compose.yml
+# (seccomp, AppArmor, read-only, limits, the real dynamic configuration) but
+#   - no published port,
+#   - its own empty cert-store volume (the project name differs),
+#   - one internal network without the forward proxy, so it cannot reach an
+#     ACME CA: its certificate requests fail and are logged, nothing more.
+# The running stack is not touched.
+
+services:
+  traefik:
+    image: ${TRIAL_IMAGE:?set by update/traefik-edge-update}
+    container_name: traefik-trial
+    restart: "no"
+    ports: !reset []
+    depends_on: !reset {}
+    networks: !override
+      - trial
+
+  # Not part of the trial. Its networks have fixed bridge names, which exist
+  # only once on a host and belong to the running stack.
+  acme-proxy: !reset null
+
+networks:
+  proxy-frontend: !reset null
+  acme-internal: !reset null
+  acme-egress: !reset null
+  trial:
+    driver: bridge
+    internal: true

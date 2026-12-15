@@ -1,0 +1,54 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "ignorePaths": [],
+  "minimumReleaseAge": "7 days",
+  "automerge": false,
+  "platformAutomerge": false,
+  "labels": ["dependencies"],
+  "postUpdateOptions": ["gomodTidy"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Traefik in image/Dockerfile: version and digest are two ARGs under one comment and are updated together",
+      "managerFilePatterns": ["/^image/Dockerfile$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)\\s+ARG TRAEFIK_VERSION=(?<currentValue>\\S+)\\s+ARG TRAEFIK_DIGEST=(?<currentDigest>sha256:[a-f0-9]{64})"
+      ]
+    },
+    {
+      "customType": "regex",
+      "description": "Images pinned by tag and digest in shell scripts: NAME=image:tag@sha256:... under a renovate comment",
+      "managerFilePatterns": ["/^\\.github/scripts/.+\\.sh$/", "/^tests/.+\\.sh$/"],
+      "matchStrings": [
+        "# renovate: datasource=docker depName=(?<depName>\\S+)\\s+\\w+=\\S+?:(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Go tools installed by version in shell scripts: NAME=vX.Y.Z under a renovate comment",
+      "managerFilePatterns": ["/^\\.github/scripts/.+\\.sh$/"],
+      "matchStrings": [
+        "# renovate: datasource=go depName=(?<depName>\\S+)\\s+\\w+=(?<currentValue>v[0-9][0-9.]*)"
+      ],
+      "datasourceTemplate": "go"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "image/Dockerfile is handled by the regex manager above; the dockerfile manager would open a second pull request for the same image",
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": ["image/Dockerfile"],
+      "enabled": false
+    },
+    {
+      "description": "Traefik: merged by Renovate when all checks are green. A changed Go version makes the check 'Go version unchanged' fail, so such a pull request stays open. No automatic merge for a new major version.",
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["traefik"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "automerge": true,
+      "automergeType": "pr"
+    }
+  ]
+}

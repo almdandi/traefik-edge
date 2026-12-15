@@ -1,13 +1,12 @@
 services:
   traefik:
     # Minimal scratch image with the static configuration built in, see
-    # image/Dockerfile and image/traefik.yaml (Traefik version is pinned there)
-    image: traefik-edge:v3.8.1
-    build:
-      context: ./image
-      args:
-        ACME_EMAIL: ${ACME_EMAIL:-}
-    pull_policy: build
+    # image/Dockerfile and image/traefik.yaml. It is built and tested by the
+    # CI and pulled from the registry by update/traefik-edge-update, which
+    # gives it the local tag below once it passed a trial start on this node
+    # (docs/ci.md). Compose itself never pulls or builds it.
+    image: traefik-edge:current
+    pull_policy: never
     container_name: traefik
     restart: unless-stopped
     read_only: true

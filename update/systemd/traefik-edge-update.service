@@ -1,0 +1,11 @@
+# Template, filled in by update/install.sh.
+[Unit]
+Description=Update the Traefik edge container to the released image
+Documentation=file://@REPO@/docs/ci.md
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=@REPO@/update/traefik-edge-update
