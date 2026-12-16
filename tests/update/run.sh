@@ -85,8 +85,8 @@ sudo mkdir -p "$state"
 pid1=$("$repo/update/profile-checksum" "$repo/security" | cut -c 1-12)
 build_variant traefik-edge:test-profiles apparmor/traefik-edge "# changed by tests/update/run.sh"
 pid2=$("$repo/update/profile-checksum" "$work/profiles-traefik-edge:test-profiles" | cut -c 1-12)
-# Breaks the start: the static configuration is a mount point of nothing.
-printf 'FROM %s\nLABEL traefik-edge.test-nonce=3\nCMD ["--configFile=/etc/traefik/missing.yaml"]\n' traefik-edge:test-profiles \
+# Cannot start: the entry point does not exist.
+printf 'FROM %s\nLABEL traefik-edge.test-nonce=3\nENTRYPOINT ["/usr/local/bin/missing"]\n' traefik-edge:test-profiles \
     | docker buildx build --quiet --load --provenance=false --sbom=false -t traefik-edge:test-broken - >/dev/null
 printf 'FROM %s\nLABEL traefik-edge.profiles-sha256=0000000000000000000000000000000000000000000000000000000000000000\n' "$image" \
     | docker buildx build --quiet --load --provenance=false --sbom=false -t traefik-edge:test-mismatch - >/dev/null
