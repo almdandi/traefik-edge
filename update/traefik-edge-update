@@ -1,34 +1,46 @@
 #!/bin/sh
-# Updates the Traefik container to the released image, if it passes a trial
-# start on this node.
+# Updates the Traefik edge to the released image, together with the seccomp
+# and AppArmor profiles that come inside that image.
 #
 #   sudo update/traefik-edge-update                  update to EDGE_IMAGE from .env
 #   sudo update/traefik-edge-update --trial-only     pull and test, change nothing
 #   sudo update/traefik-edge-update --image <ref>    another image, for example a
 #                                                    candidate on a test node
+#   sudo update/traefik-edge-update --image <ref> --no-pull
+#                                                    an image that exists only
+#                                                    locally (own build, tests)
+#   sudo update/traefik-edge-update --rollback       go back to the image and
+#                                                    profiles before the last
+#                                                    update
 #
 # Steps:
 #   1. Pull the image. Nothing to do if it is the one that is running.
-#   2. Compare the profiles: the image carries a checksum of the seccomp and
-#      AppArmor profile it was tested with in the CI. If this node has other
-#      profiles, stop: update the checkout and run setup.sh first.
-#   3. Trial start: a second container with the options of compose.yml and
-#      the real service files, but without published ports (see
-#      update/compose.trial.yml). It must become healthy, answer on port 80
-#      and log no permission error.
-#   4. Only then give the image the local tag traefik-edge:current, which
-#      compose.yml uses, and recreate the container.
-#   5. If the new container does not become healthy, go back to the previous
-#      image (traefik-edge:previous) and remember the failed image in
-#      /var/lib/traefik-edge-update/failed: it is not tried again, so a timer
-#      does not repeat the interruption every night. Delete the file to retry.
-# In every failure before step 4 the running container is not touched.
+#   2. Copy the profiles out of the image (/usr/share/traefik-edge/profiles)
+#      and check them against the label traefik-edge.profiles-sha256 the CI
+#      wrote after testing the image with exactly these profiles.
+#   3. Install them under names of their own, for example
+#      traefik-edge-c06c5e7d9aa0 and /var/lib/traefik-edge/profiles/c06c5e7d9aa0/.
+#      Profiles of the running containers are not replaced, so a new, stricter
+#      profile cannot affect them.
+#   4. Trial start: both containers with the options of compose.yml, the real
+#      service files and the new profiles, but without published ports (see
+#      update/compose.trial.yml). Traefik must become healthy, answer on port
+#      80, and neither container may log a permission error.
+#   5. Only then set EDGE_PROFILE_ID and EDGE_PROFILE_DIR in .env, give the
+#      image the local tag traefik-edge:current, which compose.yml uses, and
+#      recreate the containers.
+#   6. If Traefik does not become healthy, go back to the previous image and
+#      its profiles, and remember the failed image in
+#      /var/lib/traefik-edge/failed: it is not tried again, so a timer does not
+#      repeat the interruption every night. Delete the file to retry.
+#   7. Remove profiles that neither the current nor the previous image uses.
+# In every failure before step 5 the running containers are not touched.
 #
 # Exit code: 0 updated or nothing to do, 1 failed (the old image is running),
 # 2 usage or setup error.
 #
-# The first run on a node starts the stack. The registry login must exist for
-# the user that runs this script: sudo docker login ghcr.io
+# The registry login must exist for the user that runs this script:
+#   sudo docker login ghcr.io
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -37,18 +49,25 @@ current=traefik-edge:current
 previous=traefik-edge:previous
 trial_image=traefik-edge:trial
 trial_project=traefik-edge-trial
-trial_only=0
-image=""
+bundle=/usr/share/traefik-edge/profiles
+profiles="traefik-edge smokescreen-edge"
+apparmor_dir=/etc/apparmor.d
 # EDGE_UPDATE_STATE_DIR is for tests of this script.
-state_dir=${EDGE_UPDATE_STATE_DIR:-/var/lib/traefik-edge-update}
+state_dir=${EDGE_UPDATE_STATE_DIR:-/var/lib/traefik-edge}
+trial_only=0
+rollback=0
+pull=1
+image=""
 
-usage() { sed -n '2,10p' "$0" >&2; exit 2; }
+usage() { sed -n '2,16p' "$0" >&2; exit 2; }
 log()   { echo "traefik-edge-update: $*"; }
 fail()  { echo "traefik-edge-update: error: $*" >&2; exit "${2:-1}"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --trial-only) trial_only=1 ;;
+        --no-pull) pull=0 ;;
+        --rollback) rollback=1 ;;
         --image) [ $# -ge 2 ] || usage; image=$2; shift ;;
         *) usage ;;
     esac
@@ -57,32 +76,100 @@ done
 
 cd "$repo"
 [ -f .env ] || fail "no .env in $repo: run setup.sh first" 2
+[ "$(id -u)" = 0 ] || fail "run as root: sudo $0" 2
+
+# Value of a variable in .env (last assignment, quotes removed).
+env_get() {
+    sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" .env | tail -n 1 \
+        | sed -e 's/[[:space:]]*$//' -e "s/^[\"']//" -e "s/[\"']$//"
+}
+# Sets a variable in .env, or removes it when the value is empty. Writes the
+# file in place, so owner and mode stay.
+env_set() {
+    tmp=$(mktemp)
+    awk -v key="$1" -v value="$2" '
+        $0 ~ "^[[:space:]]*" key "[[:space:]]*=" { if (!done && value != "") print key "=" value; done = 1; next }
+        { print }
+        END { if (!done && value != "") print key "=" value }' .env > "$tmp"
+    cat "$tmp" > .env
+    rm -f "$tmp"
+}
+
 if [ -z "$image" ]; then
-    image=$(sed -n 's/^[[:space:]]*EDGE_IMAGE[[:space:]]*=[[:space:]]*//p' .env | tail -n 1 | sed -e 's/[[:space:]]*$//' -e "s/^[\"']//" -e "s/[\"']$//")
+    image=$(env_get EDGE_IMAGE)
     [ -n "$image" ] || fail "EDGE_IMAGE is not set in .env, see .env.example" 2
 fi
 docker compose version >/dev/null 2>&1 || fail "docker with the compose plugin is needed" 2
+command -v apparmor_parser >/dev/null 2>&1 || fail "apparmor_parser not found (apt install apparmor)" 2
 
 # One run at a time.
+mkdir -p /run/lock
 exec 9> /run/lock/traefik-edge-update.lock
 flock -n 9 || fail "another run is in progress" 2
 
 image_id() { docker image inspect --format '{{ .Id }}' "$1" 2>/dev/null || true; }
 label()    { docker image inspect --format "{{ index .Config.Labels \"$2\" }}" "$1"; }
 compose()  { docker compose "$@"; }
-trial()    { TRIAL_IMAGE=$trial_image docker compose -p "$trial_project" -f compose.yml -f update/compose.trial.yml "$@"; }
+trial()    {
+    TRIAL_IMAGE=$trial_image EDGE_PROFILE_ID=$new_pid EDGE_PROFILE_DIR=$new_dir \
+        docker compose -p "$trial_project" -f compose.yml -f update/compose.trial.yml "$@"
+}
 running()  { [ "$(docker container inspect --format '{{ .State.Running }}' traefik 2>/dev/null)" = true ]; }
+
+# ---- Rollback ---------------------------------------------------------------
+# Swaps the current and the previous image together with their profiles.
+
+if [ "$rollback" = 1 ]; then
+    prev_id=$(image_id "$previous")
+    [ -n "$prev_id" ] || fail "there is no previous image (traefik-edge:previous)"
+    cur_id=$(image_id "$current")
+    cur_pid=$(env_get EDGE_PROFILE_ID)
+    prev_pid=$(cat "$state_dir/previous-profile-id" 2>/dev/null || true)
+    prev_dir=""
+    if [ -n "$prev_pid" ]; then
+        prev_dir=$state_dir/profiles/$prev_pid
+        [ -f "$prev_dir/seccomp-traefik.json" ] && [ -f "$apparmor_dir/traefik-edge-$prev_pid" ] \
+            || fail "the profiles $prev_pid of the previous image are no longer installed"
+        for profile in $profiles; do apparmor_parser -r "$apparmor_dir/$profile-$prev_pid"; done
+    fi
+    log "going back to $(label "$previous" org.opencontainers.image.version) (commit $(label "$previous" org.opencontainers.image.revision | cut -c 1-7)), profiles ${prev_pid:-of the checkout}"
+    env_set EDGE_PROFILE_ID "$prev_pid"
+    env_set EDGE_PROFILE_DIR "$prev_dir"
+    docker tag "$prev_id" "$current"
+    [ -z "$cur_id" ] || docker tag "$cur_id" "$previous"
+    echo "$cur_pid" > "$state_dir/previous-profile-id"
+    if compose up --detach --wait --wait-timeout 120; then
+        log "rolled back. The image that ran before is now traefik-edge:previous."
+        exit 0
+    fi
+    fail "the previous image did not start: docker compose ps, docker compose logs"
+fi
+
+work=$(mktemp -d)
+cleanup() {
+    if [ -n "${trial_started:-}" ]; then
+        trial down --volumes --timeout 5 >/dev/null 2>&1 || true
+    fi
+    docker image rm "$trial_image" >/dev/null 2>&1 || true
+    rm -rf "$work"
+}
+trap cleanup EXIT
 
 # ---- 1. Pull ----------------------------------------------------------------
 
-log "pulling $image"
-docker pull --quiet "$image" >/dev/null || fail "cannot pull $image (registry login: sudo docker login ghcr.io)"
+if [ "$pull" = 1 ]; then
+    log "pulling $image"
+    docker pull --quiet "$image" >/dev/null || fail "cannot pull $image (registry login: sudo docker login ghcr.io)"
+fi
 new_id=$(image_id "$image")
+[ -n "$new_id" ] || fail "image $image not found"
 old_id=$(image_id "$current")
+old_pid=$(env_get EDGE_PROFILE_ID)
+old_dir=$(env_get EDGE_PROFILE_DIR)
 version="$(label "$image" org.opencontainers.image.version) ($(label "$image" traefik-edge.go-version), commit $(label "$image" org.opencontainers.image.revision | cut -c 1-7))"
 
-if [ "$new_id" = "$old_id" ] && running; then
-    log "up to date: Traefik $version"
+if [ "$new_id" = "$old_id" ] && running && [ -n "$old_pid" ]; then
+    log "up to date: Traefik $version, profiles $old_pid"
     exit 0
 fi
 log "new image: Traefik $version"
@@ -90,80 +177,136 @@ if [ "$(cat "$state_dir/failed" 2>/dev/null)" = "$new_id" ]; then
     fail "this image failed after the switch before and is not tried again. To retry: rm $state_dir/failed"
 fi
 
-# ---- 2. Profiles ------------------------------------------------------------
+# ---- 2. Profiles out of the image -------------------------------------------
 
-tested=$(label "$image" traefik-edge.profiles-sha256)
-[ -n "$tested" ] || fail "the image has no label traefik-edge.profiles-sha256: it does not come from the CI of this repository"
-[ -f /etc/apparmor.d/traefik-edge ] || fail "the AppArmor profile is not installed: sudo ./setup.sh" 2
-local_profiles=$(cat security/seccomp-traefik.json /etc/apparmor.d/traefik-edge | sha256sum | cut -d ' ' -f 1)
-if [ "$tested" != "$local_profiles" ]; then
-    fail "the image was tested with other seccomp/AppArmor profiles than this node has.
-       Update the checkout and load the profiles, then run this script again:
-         git pull && sudo ./setup.sh
-       (image: $tested, node: $local_profiles)"
+cid=$(docker create "$image")
+if ! docker cp "$cid:$bundle" "$work/profiles" >/dev/null 2>&1; then
+    docker rm "$cid" >/dev/null
+    fail "the image has no profiles in $bundle: it was built before the profiles were shipped in the image"
 fi
+docker rm "$cid" >/dev/null
+checksum=$("$here/profile-checksum" "$work/profiles") || fail "the profiles in the image are incomplete"
+tested=$(label "$image" traefik-edge.profiles-sha256)
+if [ -n "$tested" ]; then
+    [ "$tested" = "$checksum" ] || fail "the profiles in the image do not match its label traefik-edge.profiles-sha256 ($checksum, label $tested)"
+elif [ "$pull" = 1 ]; then
+    fail "the image has no label traefik-edge.profiles-sha256: it does not come from the CI of this repository"
+else
+    log "warning: no label traefik-edge.profiles-sha256 (local build), profiles not checked against the CI"
+fi
+new_pid=$(echo "$checksum" | cut -c 1-12)
+new_dir=$state_dir/profiles/$new_pid
 
-# ---- 3. Trial start ---------------------------------------------------------
+# ---- 3. Install the profiles under their own names --------------------------
 
-cleanup_trial() {
-    trial down --volumes --timeout 5 >/dev/null 2>&1 || true
-    docker image rm "$trial_image" >/dev/null 2>&1 || true
-}
-trap cleanup_trial EXIT
-cleanup_trial
+if [ "$new_pid" = "$old_pid" ]; then
+    log "profiles unchanged: $new_pid"
+else
+    log "installing profiles $new_pid"
+fi
+mkdir -p "$new_dir"
+for name in seccomp-traefik.json seccomp-smokescreen.json; do
+    install -o root -g root -m 0644 "$work/profiles/$name" "$new_dir/$name"
+done
+for profile in $profiles; do
+    target="$apparmor_dir/$profile-$new_pid"
+    sed -e "s/^profile $profile /profile $profile-$new_pid /" \
+        -e "s/peer=$profile,/peer=$profile-$new_pid,/" \
+        "$work/profiles/apparmor/$profile" > "$work/$profile-$new_pid"
+    grep -q "^profile $profile-$new_pid " "$work/$profile-$new_pid" \
+        || fail "cannot rename the AppArmor profile $profile: no line 'profile $profile ...'"
+    install -o root -g root -m 0644 "$work/$profile-$new_pid" "$target"
+    apparmor_parser -r "$target" || fail "apparmor_parser refused $target"
+done
+
+# ---- 4. Trial start ---------------------------------------------------------
+
 docker tag "$new_id" "$trial_image"
+trial down --volumes --timeout 5 >/dev/null 2>&1 || true
+trial_started=1
 
 log "trial start"
 if ! trial_output=$(trial up --detach --wait --wait-timeout 120 2>&1); then
     echo "$trial_output" | tail -n 20
     docker logs --tail 40 traefik-trial 2>&1 || true
-    fail "trial start: the container did not become healthy. The running container was not touched."
+    fail "trial start: the containers did not start or Traefik did not become healthy. The running containers were not touched."
 fi
 if command -v curl >/dev/null 2>&1; then
     trial_ip=$(docker container inspect --format '{{ range .NetworkSettings.Networks }}{{ .IPAddress }}{{ end }}' traefik-trial)
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://$trial_ip/" || true)
     case "$code" in
         301|308) ;;
-        *) fail "trial start: port 80 answered '$code' instead of a redirect. The running container was not touched." ;;
+        *) fail "trial start: port 80 answered '$code' instead of a redirect. The running containers were not touched." ;;
     esac
 fi
-# The access log is JSON on stdout; everything else is the Traefik log.
-if docker logs traefik-trial 2>&1 | grep -v '^{' | grep -i -E 'permission denied|operation not permitted'; then
-    fail "trial start: permission errors in the log, see above. The running container was not touched."
-fi
-[ "$(docker container inspect --format '{{ .State.Running }}' traefik-trial)" = true ] \
-    || fail "trial start: the container stopped. The running container was not touched."
-cleanup_trial
-trap - EXIT
+sleep 2
+for container in $(trial ps --all --quiet); do
+    name=$(docker container inspect --format '{{ .Name }}' "$container")
+    [ "$(docker container inspect --format '{{ .State.Running }}' "$container")" = true ] \
+        || fail "trial start: $name stopped. The running containers were not touched."
+    # The access log of Traefik is JSON on stdout; everything else is its log.
+    if docker logs "$container" 2>&1 | grep -v '"ClientAddr"' | grep -i -E 'permission denied|operation not permitted'; then
+        fail "trial start: permission errors in the log of $name, see above. The running containers were not touched."
+    fi
+done
+trial down --volumes --timeout 5 >/dev/null 2>&1 || true
+trial_started=""
 log "trial start passed"
 
 if [ "$trial_only" = 1 ]; then
-    log "--trial-only: nothing changed"
+    log "--trial-only: nothing changed (profiles $new_pid stay installed)"
     exit 0
 fi
 
-# ---- 4. Switch --------------------------------------------------------------
+# ---- 5. Switch --------------------------------------------------------------
 
 [ -z "$old_id" ] || docker tag "$old_id" "$previous"
+echo "$old_pid" > "$state_dir/previous-profile-id"
+env_set EDGE_PROFILE_ID "$new_pid"
+env_set EDGE_PROFILE_DIR "$new_dir"
 docker tag "$new_id" "$current"
-log "recreating the container"
+log "recreating the containers"
 if up_output=$(compose up --detach --wait --wait-timeout 120 2>&1); then
-    log "updated to Traefik $version"
-    exit 0
+    log "updated to Traefik $version, profiles $new_pid"
+    rm -f "$state_dir/failed"
+else
+    # ---- 6. Back ------------------------------------------------------------
+    echo "$up_output" | tail -n 20
+    docker logs --tail 40 traefik 2>&1 || true
+    echo "$new_id" > "$state_dir/failed"
+    if [ -z "$old_id" ]; then
+        fail "the stack did not start, and there is no previous image to go back to (docker compose ps, docker compose logs)"
+    fi
+    log "Traefik did not become healthy: going back to the previous image and its profiles"
+    env_set EDGE_PROFILE_ID "$old_pid"
+    env_set EDGE_PROFILE_DIR "$old_dir"
+    docker tag "$old_id" "$current"
+    if compose up --detach --wait --wait-timeout 120 >/dev/null 2>&1; then
+        fail "update failed after the trial start; the previous image is running again"
+    fi
+    fail "update failed and the previous image did not start either: docker compose ps, docker compose logs"
 fi
-echo "$up_output" | tail -n 20
 
-# ---- 5. Back ----------------------------------------------------------------
+# ---- 7. Remove unused profiles ----------------------------------------------
+# Kept: the profiles of the new and of the previous image, and any profile a
+# container on this host still uses.
 
-docker logs --tail 40 traefik 2>&1 || true
-if [ -z "$old_id" ]; then
-    fail "the stack did not start, and there is no previous image to go back to (docker compose ps, docker compose logs)"
-fi
-log "the new container did not become healthy: going back to the previous image"
-mkdir -p "$state_dir"
-echo "$new_id" > "$state_dir/failed"
-docker tag "$old_id" "$current"
-if compose up --detach --wait --wait-timeout 120 >/dev/null 2>&1; then
-    fail "update failed after the trial start; the previous image is running again"
-fi
-fail "update failed and the previous image did not start either: docker compose ps, docker compose logs"
+in_use=$(docker ps --all --quiet | xargs -r docker container inspect --format '{{ .AppArmorProfile }}' | sort -u)
+for dir in "$state_dir"/profiles/*/; do
+    [ -d "$dir" ] || continue
+    pid=$(basename "$dir")
+    [ "$pid" != "$new_pid" ] && [ "$pid" != "$old_pid" ] || continue
+    used=0
+    for profile in $profiles; do
+        ! echo "$in_use" | grep -q -x -F "$profile-$pid" || used=1
+    done
+    [ "$used" = 0 ] || continue
+    for profile in $profiles; do
+        if [ -f "$apparmor_dir/$profile-$pid" ]; then
+            apparmor_parser -R "$apparmor_dir/$profile-$pid" >/dev/null 2>&1 || true
+            rm -f "$apparmor_dir/$profile-$pid"
+        fi
+    done
+    rm -rf "$dir"
+    log "removed the unused profiles $pid"
+done

@@ -24,8 +24,10 @@ which the profile test passed.
 
 Labels on every image: `org.opencontainers.image.version` (Traefik),
 `org.opencontainers.image.revision` (commit), `traefik-edge.go-version`, and
-`traefik-edge.profiles-sha256`, the checksum of the seccomp and AppArmor
-profile of Traefik it was tested with.
+`traefik-edge.profiles-sha256`, the checksum (`update/profile-checksum`) of
+the seccomp and AppArmor profiles of both containers it was tested with.
+These profiles are inside the image, in `/usr/share/traefik-edge/profiles/`;
+the nodes install them from there.
 
 ## Renovate (`renovate.json`)
 
@@ -72,7 +74,7 @@ changed.
 
 | Job | What it does | Red when |
 |---|---|---|
-| Build, scan, profile test | builds the image; `govulncheck -mode=binary` and Trivy; `tests/smoke/run.sh` | see below |
+| Build, scan, profile test | builds the image with the profiles inside; `govulncheck -mode=binary` and Trivy; `tests/smoke/run.sh`; `tests/update/run.sh` | see below |
 | Go release unchanged | pull requests only: compares the Go version of the Traefik binary with the one of the base branch | the Go release changed (go1.27 → go1.28). The pull request also gets the label `profiltest-noetig`. |
 | Candidate and release | `master` only, after the first job passed: pushes `candidate-<sha>`, releases it if the Go release is the one of `latest`, removes old candidates | - |
 
@@ -111,6 +113,13 @@ in the kernel log of the runner.
 This is a quick test on the kernel and the Docker of the GitHub runner. It
 does not replace a check on a real node when the Go release changes.
 
+**Update script test** (`tests/update/run.sh`). Runs
+`update/traefik-edge-update` the way a node does: first installation with the
+profiles from the image, the same image again, an image with changed
+profiles (installed under a new name, the old ones kept), an image that does
+not start (refused by the trial start), an image whose profiles do not match
+its label (refused), and `--rollback`.
+
 ## Release (`.github/workflows/release.yml`)
 
 Started by hand (Actions → Release → Run workflow). Needed for the first
@@ -139,19 +148,27 @@ the vulnerability. Closing it by hand silences the finding.
 
 ## On the node (`update/traefik-edge-update`)
 
-`compose.yml` runs the local tag `traefik-edge:current` and never pulls. The
-script moves that tag:
+`compose.yml` runs the local tag `traefik-edge:current` and never pulls. Its
+seccomp and AppArmor profiles are named by `EDGE_PROFILE_ID` and
+`EDGE_PROFILE_DIR` in `.env`. The script sets all three:
 
 1. pull `EDGE_IMAGE` from `.env`,
-2. stop if the profiles on the node are not the ones the image was tested
-   with (`git pull && sudo ./setup.sh` fixes that),
-3. trial start in a second container without published ports, with the real
-   service files,
-4. tag the image as `traefik-edge:current`, recreate the container,
-5. if it does not become healthy, start `traefik-edge:previous` again and do
-   not try this image a second time.
+2. copy the profiles out of the image and check them against the label
+   `traefik-edge.profiles-sha256`,
+3. install them under names of their own: `traefik-edge-<id>`,
+   `smokescreen-edge-<id>` in `/etc/apparmor.d` (loaded again at boot) and
+   `/var/lib/traefik-edge/profiles/<id>/` for seccomp. The running
+   containers keep their profiles,
+4. trial start of both containers with the new image and profiles, without
+   published ports, with the real service files,
+5. set the profile variables in `.env`, tag the image as
+   `traefik-edge:current`, recreate the containers,
+6. if Traefik does not become healthy, start the previous image with its
+   profiles again and do not try this image a second time,
+7. remove profiles that neither the current nor the previous image uses.
 
-`sudo update/install.sh` installs a nightly timer for it.
+`--rollback` swaps the current and the previous image with their profiles.
+`sudo update/install.sh` installs a nightly timer for the script.
 
 Inside an LXC container the node cannot read the kernel log, so the trial
 start sees a failing Traefik, but not a denial that Traefik survives.
@@ -165,25 +182,25 @@ the old and the new version and links the Go release notes.
 1. Look at the job "Build, scan, profile test". If the profile test is red,
    its kernel log group names the denied file or system call. Change the
    profile in the same pull request (and `tests/smoke/seccomp-expected` if a
-   refused call is harmless) until it is green.
+   refused call is harmless) until it is green. The changed profile goes into
+   the image; nothing has to be copied to the nodes.
 2. Merge the pull request by hand. The CI on `master` pushes
    `candidate-<sha>` and does not release it. Nodes are not affected.
-3. Check the candidate on a test node. If the pull request changed a profile,
-   update the checkout there first.
+3. Check the candidate on a test node. The update script installs the
+   profiles of the candidate with it.
 
    ```sh
-   git pull && sudo ./setup.sh
    sudo update/traefik-edge-update --image ghcr.io/<owner>/traefik-edge:candidate-<sha>
    ```
 
    Then the full check: the container is healthy, a request through a service
    works, a certificate is issued with `leHTTP01Staging`, and the kernel log
-   has no `apparmor="DENIED"` for `traefik-edge` (for an LXC container, look
+   has no `apparmor="DENIED"` for `traefik-edge-<id>` (for an LXC container, look
    on the Proxmox host).
 4. Run the workflow **Release** with the SHA of the commit and
    `profiltest_lokal_ok` set.
-5. On the other nodes: if a profile changed, `git pull && sudo ./setup.sh`;
-   the update script refuses the new image until then.
+5. The other nodes pick the release up with their next run of the update
+   script, profiles included.
 
 ## Settings in GitHub
 

@@ -30,8 +30,8 @@ automatically.
 | `config/dynamic/` | service files, TLS options, middlewares (mounted read-only) |
 | `config/certs/` | CA certificates of HTTPS backends (mounted read-only) |
 | `config/acme-proxy/` | configuration of the forward proxy and its list of allowed host names |
-| `security/seccomp-*.json` | system call allowlists, one per container |
-| `security/apparmor/` | AppArmor profiles, one per container |
+| `security/seccomp-*.json` | system call allowlists, one per container (shipped inside the image) |
+| `security/apparmor/` | AppArmor profiles, one per container (shipped inside the image) |
 | `security/egress/` | firewall for the outgoing connections of both containers |
 | `tests/smoke/` | quick test of an image with the seccomp and AppArmor profiles |
 | `.github/`, `renovate.json` | build, test and release of the image, see [docs/ci.md](docs/ci.md) |
@@ -72,11 +72,10 @@ Docker: <https://docs.docker.com/engine/install/ubuntu/>
    cd /opt/traefik-edge
    ```
 
-2. Prepare the host. The script checks the requirements, loads the two
-   AppArmor profiles, installs the egress filter, creates `.env` and adds the
-   acme-dns host from `.env` to the name list of the forward proxy. It starts
-   nothing and can be run again at any time, for example after changing
-   `.env`.
+2. Prepare the host. The script checks the requirements, installs the
+   egress filter, creates `.env` and adds the acme-dns host from `.env` to the
+   name list of the forward proxy. It starts nothing and can be run again at
+   any time, for example after changing `.env`.
 
    ```sh
    sudo ./setup.sh
@@ -93,7 +92,8 @@ Docker: <https://docs.docker.com/engine/install/ubuntu/>
    | `ACME_NO_PROXY` | networks of HTTPS backends, if they are not in the private ranges |
 
 4. Log in to the registry and start. The script pulls the released image,
-   tests it on this node in a second container without published ports, and
+   installs the seccomp and AppArmor profiles that come inside it, tests it
+   on this node in a second set of containers without published ports, and
    only then starts the stack with it.
 
    ```sh
@@ -112,7 +112,7 @@ Docker: <https://docs.docker.com/engine/install/ubuntu/>
    | Command | Expected |
    |---|---|
    | `docker compose ps` | `traefik` is `healthy`, `acme-proxy` is `Up` |
-   | `docker inspect -f '{{.AppArmorProfile}}' traefik` | `traefik-edge` |
+   | `docker inspect -f '{{.AppArmorProfile}}' traefik` | `traefik-edge-<id>`, the id is `EDGE_PROFILE_ID` in `.env` |
    | `sudo nft list table inet traefik_edge_egress` | a table with the chains `egress` and `proxy_egress` |
    | `curl -sI http://<node>/` | `308 Permanent Redirect` to `https://` |
    | `curl -k https://<node>/` | TLS error `unrecognized name`. This is correct: no service is published yet, and unknown host names are refused. |
@@ -121,16 +121,19 @@ Docker: <https://docs.docker.com/engine/install/ubuntu/>
 6. Publish the first service, see the next section. Use `leHTTP01Staging`
    until a certificate is issued, then switch to `leHTTP01`.
 
-What `setup.sh` does can also be done by hand: the header of
-`security/apparmor/traefik-edge` shows how to load a profile, and
-[security/egress/README.md](security/egress/README.md) describes the filter.
+[security/egress/README.md](security/egress/README.md) describes the egress
+filter that `setup.sh` installs.
 
 ### After an update of the repository
+
+The image and its profiles reach the node through the registry (see
+[Update Traefik](#update-traefik)); the files of the checkout are only needed
+for `compose.yml`, the service files and the scripts. After a change there:
 
 ```sh
 git pull
 sudo ./setup.sh
-docker compose up -d --force-recreate
+docker compose up -d
 ```
 
 If the update adds or renames networks, run `docker compose down` before
@@ -373,13 +376,18 @@ is the repository variable `ACME_EMAIL` in GitHub.
 
 Values in `.env` are read by `docker compose up -d`.
 
-To try a change on a node without the CI, build the image there. This skips
-every test:
+To try a change on a node without the CI, build the image there and install
+it with the update script, which also installs the profiles of the checkout
+that the build puts into the image. This skips every test of the CI:
 
 ```sh
-docker build --build-arg ACME_EMAIL=you@example.com -t traefik-edge:current image/
-docker compose up -d
+docker buildx build --load --build-context profiles=security \
+    --build-arg ACME_EMAIL=you@example.com -t traefik-edge:local image/
+sudo update/traefik-edge-update --image traefik-edge:local --no-pull
 ```
+
+The build needs `--build-context profiles=security`; without it, it fails
+with "pull access denied" for `profiles`.
 
 ### Use another forward proxy
 
@@ -431,10 +439,16 @@ Updates are automatic as long as nothing looks risky.
    (a patch release such as go1.27.4 → go1.27.5 counts as the same), Renovate
    merges the pull request, and the CI releases the image as `latest`.
 4. On each node `update/traefik-edge-update` (by hand or by the nightly
-   timer) pulls `latest`, checks that the node has the profiles the image was
-   tested with, starts it in a second container without published ports and,
-   if that becomes healthy, recreates the Traefik container. If the new
-   container does not become healthy, the previous image is started again.
+   timer) pulls `latest` and installs the seccomp and AppArmor profiles that
+   come inside the image, under names of their own, so the running
+   containers keep theirs. It starts the new image with them in a second set
+   of containers without published ports and, if Traefik becomes healthy,
+   recreates the containers with the new image and profiles. If Traefik does
+   not become healthy, the previous image and profiles are started again.
+
+The image and its profiles are one unit: a new Go runtime that needs another
+system call comes with a changed profile in the same image, tested together
+in the CI. A node never runs an image with profiles it was not tested with.
 
 A new Go release (go1.27 → go1.28) can need a system call or a file that the
 profiles do not allow yet. Such a pull request gets the label
@@ -444,27 +458,27 @@ profiles do not allow yet. Such a pull request gets the label
 ```sh
 sudo update/traefik-edge-update                 # update now
 sudo update/traefik-edge-update --trial-only    # pull and test, change nothing
+sudo update/traefik-edge-update --rollback      # back to the image and profiles before
 systemctl status traefik-edge-update.service    # result of the last timer run
 docker image inspect traefik-edge:current --format '{{ json .Config.Labels }}'
 ```
 
-Go back to the image that ran before the last update:
-
-```sh
-docker tag traefik-edge:previous traefik-edge:current
-docker compose up -d
-```
+Installed profiles: `/etc/apparmor.d/traefik-edge-<id>`,
+`/etc/apparmor.d/smokescreen-edge-<id>` and
+`/var/lib/traefik-edge/profiles/<id>/`. Those of the current and of the
+previous image are kept, older ones are removed.
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|
 | `docker compose` reports `required variable EDGE_BIND_IP is missing` | there is no `.env`, or it lacks the value (step 3) |
-| Container does not start and the error mentions AppArmor | the AppArmor profiles are not loaded (step 2) |
+| Container does not start and the error mentions AppArmor | the profile named by `EDGE_PROFILE_ID` in `.env` is not loaded: `sudo apparmor_parser -r /etc/apparmor.d/traefik-edge-<id> /etc/apparmor.d/smokescreen-edge-<id>` |
 | `docker compose up` reports that the image `traefik-edge:current` is missing | no image was installed yet: run `sudo update/traefik-edge-update` (step 4) |
 | The update script cannot pull the image | no registry login for root (`sudo docker login ghcr.io`), or the token expired |
-| The update script says the image was tested with other profiles | the checkout is older or newer than the release: `git pull && sudo ./setup.sh`, then run it again |
-| The update script says the image failed before | it did not become healthy after a switch and is skipped since. Check `docker compose logs traefik`, then `sudo rm /var/lib/traefik-edge-update/failed` to retry |
+| The update script says the image has no profiles | the image was built before the profiles were shipped in the image; release a newer one |
+| The update script says the profiles do not match the label | the image was changed after the CI built it; do not use it |
+| The update script says the image failed before | it did not become healthy after a switch and is skipped since. Check `docker compose logs traefik`, then `sudo rm /var/lib/traefik-edge/failed` to retry |
 | No certificate, Traefik logs `Request rejected by proxy` | the host is not in `config/acme-proxy/acl.yaml`, or the proxy was not restarted after a change |
 | No certificate, Traefik logs a proxy connection error | the `acme-proxy` container is not running, or `ACME_PROXY_URL` is wrong |
 | TLS handshake fails for a new service | no `tls.certResolver` in the router, or the host name does not match the rule |
@@ -473,4 +487,4 @@ docker compose up -d
 | 500 from an HTTPS backend | `serverName` or `rootCAs` do not match the backend certificate; the Traefik log names the reason. If the proxy log shows the backend address, its network is missing in `ACME_NO_PROXY`. |
 | 429 | a client exceeded the rate or in-flight limit. If all clients are affected, a NAT in front hides their addresses: check `ClientHost` in the access log. |
 | Old clients cannot connect | they do not support TLS 1.3; set `tls.options: intermediate` for that router |
-| Operation fails after an update | AppArmor or seccomp denial. AppArmor logs `apparmor="DENIED" profile="traefik-edge"` in the kernel log; in an LXC container that log is on the Proxmox host. |
+| Operation fails after an update | AppArmor or seccomp denial. AppArmor logs `apparmor="DENIED" profile="traefik-edge-<id>"` in the kernel log; in an LXC container that log is on the Proxmox host. Go back with `sudo update/traefik-edge-update --rollback`. |

@@ -12,6 +12,7 @@ on:
       - "compose.yml"
       - "config/**"
       - "tests/**"
+      - "update/**"
       - ".trivyignore"
       - ".github/workflows/ci.yml"
       - ".github/scripts/**"
@@ -24,6 +25,7 @@ on:
       - "compose.yml"
       - "config/**"
       - "tests/**"
+      - "update/**"
       - ".trivyignore"
       - ".github/workflows/ci.yml"
       - ".github/scripts/**"
@@ -71,12 +73,13 @@ jobs:
           # registry, which is what the cleanup of old candidates expects.
           build() {
             docker buildx build --load --provenance=false --sbom=false \
+              --build-context profiles=security \
               --build-arg "ACME_EMAIL=$ACME_EMAIL" --tag "$IMAGE" "$@" image/
           }
           build
           .github/scripts/extract-binary.sh "$IMAGE" "$RUNNER_TEMP/new/traefik"
           go_version=$(.github/scripts/scan.sh go-version "$RUNNER_TEMP/new/traefik")
-          profiles=$(cat security/seccomp-traefik.json security/apparmor/traefik-edge | sha256sum | cut -d ' ' -f 1)
+          profiles=$(update/profile-checksum security)
           # Second build from the cache, only to add the labels: the Go
           # version is known only after the first one.
           build \
@@ -136,6 +139,12 @@ jobs:
       - name: Profile quick test
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: tests/smoke/run.sh "$IMAGE"
+
+      # The way a node installs the image: profiles out of the image, trial
+      # start, switch, a second update with changed profiles.
+      - name: Update script test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: tests/update/run.sh "$IMAGE"
 
       - name: Export the tested image
         if: github.event_name == 'push'
