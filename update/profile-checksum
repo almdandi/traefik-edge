@@ -1,0 +1,15 @@
+#!/bin/sh
+# Prints the checksum of a set of seccomp and AppArmor profiles.
+#
+#   update/profile-checksum <dir>
+#
+# <dir> holds seccomp-traefik.json, seccomp-smokescreen.json and
+# apparmor/{traefik-edge,smokescreen-edge}: security/ of this repository, or
+# /usr/share/traefik-edge/profiles/ copied out of the image. The CI writes the
+# result into the label traefik-edge.profiles-sha256 of the image;
+# update/traefik-edge-update checks the profiles in the image against it and
+# names the installed profiles after its first 12 characters.
+set -eu
+cd "${1:?usage: update/profile-checksum <dir>}"
+sha256sum seccomp-traefik.json seccomp-smokescreen.json apparmor/traefik-edge apparmor/smokescreen-edge \
+    | sha256sum | cut -c 1-64

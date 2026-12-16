@@ -7,13 +7,14 @@
 # It
 #   1. checks that Docker with the compose plugin, AppArmor, nftables and
 #      python3-yaml are installed,
-#   2. installs and loads the two AppArmor profiles,
-#   3. installs the egress filter (security/egress/install.sh; arguments of
+#   2. installs the egress filter (security/egress/install.sh; arguments of
 #      this script are passed on to it),
-#   4. creates .env from .env.example if there is none yet,
-#   5. adds the host name from ACME_DNS_API_BASE in .env to the name list of
+#   3. creates .env from .env.example if there is none yet,
+#   4. adds the host name from ACME_DNS_API_BASE in .env to the name list of
 #      the forward proxy (config/acme-proxy/acl.yaml), if it is missing.
-# Nothing is started. Afterwards: sudo update/traefik-edge-update
+# The seccomp and AppArmor profiles come inside the image and are installed
+# by update/traefik-edge-update. Nothing is started. Afterwards:
+#   sudo update/traefik-edge-update
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -35,13 +36,6 @@ if [ -n "$missing" ]; then
     echo "       Docker: https://docs.docker.com/engine/install/ubuntu/" >&2
     exit 1
 fi
-
-echo "== AppArmor profiles"
-for profile in traefik-edge smokescreen-edge; do
-    install -o root -g root -m 0644 "$here/security/apparmor/$profile" "/etc/apparmor.d/$profile"
-    apparmor_parser -r "/etc/apparmor.d/$profile"
-    echo "loaded $profile"
-done
 
 echo "== Egress filter"
 "$here/security/egress/install.sh" "$@"
@@ -116,5 +110,3 @@ fi
 
 echo
 echo "Done. Next: sudo update/traefik-edge-update   (in $here; pulls the image and starts the stack)"
-echo "Containers that are already running use the new AppArmor profiles after"
-echo "docker compose up -d --force-recreate"

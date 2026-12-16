@@ -2,12 +2,13 @@
 # compose.yml:
 #   docker compose -p traefik-edge-trial -f compose.yml -f update/compose.trial.yml ...
 #
-# The trial container gets every option of the traefik service in compose.yml
-# (seccomp, AppArmor, read-only, limits, the real dynamic configuration) but
+# The trial containers get every option of compose.yml (seccomp, AppArmor,
+# read-only, limits, the real dynamic configuration) and the profiles of the
+# new image (EDGE_PROFILE_ID, EDGE_PROFILE_DIR set by the script), but
 #   - no published port,
-#   - its own empty cert-store volume (the project name differs),
-#   - one internal network without the forward proxy, so it cannot reach an
-#     ACME CA: its certificate requests fail and are logged, nothing more.
+#   - their own empty cert-store volume (the project name differs),
+#   - one internal network: Traefik reaches the trial forward proxy, and the
+#     proxy reaches nothing, so certificate requests fail and are logged.
 # The running stack is not touched.
 
 services:
@@ -16,14 +17,16 @@ services:
     container_name: traefik-trial
     restart: "no"
     ports: !reset []
-    depends_on: !reset {}
     networks: !override
       - trial
 
-  # Not part of the trial. Its networks have fixed bridge names, which exist
-  # only once on a host and belong to the running stack.
-  acme-proxy: !reset null
+  acme-proxy:
+    restart: "no"
+    networks: !override
+      - trial
 
+# The networks of compose.yml have fixed bridge names, which exist only once
+# on a host and belong to the running stack.
 networks:
   proxy-frontend: !reset null
   acme-internal: !reset null
