@@ -43,6 +43,12 @@
       "enabled": false
     },
     {
+      "description": "Traefik: the age is checked against the release on GitHub by the status 'Traefik release age' (.github/scripts/release-age.sh), because Docker Hub pushes a rebuilt image again under the same tag, which resets the age Renovate sees. Renovate opens the pull request at once; it waits for that status.",
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["traefik"],
+      "minimumReleaseAge": null
+    },
+    {
       "description": "Traefik: merged by Renovate when all checks are green. A new Go release (go1.27 -> go1.28) makes the check 'Go release unchanged' fail, so such a pull request stays open; a Go patch release does not. No automatic merge for a new major version.",
       "matchManagers": ["custom.regex"],
       "matchDepNames": ["traefik"],

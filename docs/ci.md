@@ -43,6 +43,24 @@ release date Renovate cannot read (possible for images outside Docker Hub) is
 held back as pending; it can be approved in the Dependency Dashboard issue
 that Renovate keeps in the repository.
 
+**Traefik is different.** Renovate measures the age of an image by the last
+push of its tag, and Docker Hub pushes the official Traefik image again under
+the same tag whenever it is rebuilt: v3.8.2, released on 2026-12-10, looked
+one day old to Renovate on 2026-12-17. So Renovate opens a Traefik pull
+request at once, and the commit status **Traefik release age**
+(`.github/scripts/release-age.sh`) measures the age against the release on
+GitHub instead:
+
+- pending until the release is seven days old, with the date in its
+  description,
+- success afterwards, or when the pull request does not change the version,
+- failure if GitHub has no such release.
+
+CI sets it when the pull request is opened or updated, the nightly workflow
+again every day. Renovate merges only when every status is green, so the
+pull request waits for it. A Traefik release with an urgent fix can be merged
+by hand earlier.
+
 Only Traefik pull requests (minor, patch, digest) are merged by Renovate
 itself, and only when every check is green. Everything else waits for you.
 Do not enable Dependabot version updates as well; Dependabot alerts are fine.
