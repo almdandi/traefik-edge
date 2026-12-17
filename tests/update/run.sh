@@ -3,8 +3,8 @@
 #
 #   tests/update/run.sh <image>
 #
-# In a copy of the repository files a node has (compose.yml, config/,
-# update/, .env) it runs the update script four times:
+# It sets up a node the way the README describes it, with the files copied
+# out of the image, and runs the update script:
 #   1. first installation of <image>: profiles out of the image, trial start,
 #      stack started with the installed profiles,
 #   2. the same image again: nothing to do,
@@ -12,7 +12,11 @@
 #      ones are kept for the way back, the containers use the new ones,
 #   4. an image that does not start: the trial start fails, the running
 #      containers are not touched,
-#   5. --rollback: back to the first image and its profiles.
+#   5. --rollback: back to the first image and its profiles,
+#   6. an image with changed files for the node, while a file of the release
+#      was also changed on the node: the new files are installed, the changed
+#      one is kept and the new version is written next to it,
+#   7. --rollback: the files of the node are back as well.
 # It also checks that the script refuses an image whose profiles do not match
 # its label.
 #
@@ -67,7 +71,8 @@ cleanup() {
     done
     sudo rm -rf "$state" "$work"
     docker image rm traefik-edge:current traefik-edge:previous \
-        traefik-edge:test-profiles traefik-edge:test-broken traefik-edge:test-mismatch >/dev/null 2>&1 || true
+        traefik-edge:test-profiles traefik-edge:test-broken traefik-edge:test-mismatch \
+        traefik-edge:test-node >/dev/null 2>&1 || true
     exit "$status"
 }
 trap cleanup EXIT
@@ -79,8 +84,19 @@ fi
 
 group "Prepare a node"
 mkdir -p "$node"
-cp -R "$repo/compose.yml" "$repo/config" "$repo/update" "$node/"
+# As in the README: the files of the node come out of the image.
+cid=$(docker create "$image")
+docker cp "$cid:/usr/share/traefik-edge/node/." "$node/" >/dev/null
+docker rm "$cid" >/dev/null
 printf 'EDGE_BIND_IP=127.0.0.1\nEDGE_IMAGE=unused\n' > "$node/.env"
+# An image whose files for the node differ: compose.yml and tls.yaml.
+mkdir -p "$work/node-variant"
+cp "$node/compose.yml" "$node/config/dynamic/tls.yaml" "$work/node-variant/"
+echo "# release marker of tests/update/run.sh" >> "$work/node-variant/compose.yml"
+echo "# release marker of tests/update/run.sh" >> "$work/node-variant/tls.yaml"
+printf 'FROM %s\nCOPY compose.yml /usr/share/traefik-edge/node/compose.yml\nCOPY tls.yaml /usr/share/traefik-edge/node/config/dynamic/tls.yaml\n' "$image" \
+    > "$work/node-variant/Dockerfile"
+docker buildx build --quiet --load --provenance=false --sbom=false -t traefik-edge:test-node "$work/node-variant" >/dev/null
 sudo mkdir -p "$state"
 pid1=$("$repo/update/profile-checksum" "$repo/security" | cut -c 1-12)
 build_variant traefik-edge:test-profiles apparmor/traefik-edge "# changed by tests/update/run.sh"
@@ -113,6 +129,10 @@ seccomp_ok() {
         && sudo cmp -s "$state/profiles/$1/seccomp-traefik.json" "$repo/security/seccomp-traefik.json"
 }
 seccomp_ok "$pid1" && pass "traefik has the seccomp profile from the image" || fail "traefik has the seccomp profile from the image"
+no_release_files() { [ -z "$(find "$node" -name '*.release' -o -name '*.new.*')" ]; }
+sudo test -s "$state/node-files.sha256" && no_release_files \
+    && pass "the files of the node are recorded, none was treated as changed on the node" \
+    || fail "the files of the node are recorded, none was treated as changed on the node"
 
 # ---- 2. Same image ----------------------------------------------------------
 
@@ -182,6 +202,32 @@ endgroup
     || fail "after the rollback acme-proxy runs under smokescreen-edge-$pid1 again" "$(profile_of "$(proxy)")"
 [ "$(docker container inspect --format '{{ .Image }}' traefik)" = "$(docker image inspect --format '{{ .Id }}' "$image")" ] \
     && pass "after the rollback traefik runs the first image again" || fail "after the rollback traefik runs the first image again"
+
+# ---- 6. Changed files for the node ------------------------------------------
+
+group "6. Image with changed files for the node, tls.yaml changed on the node"
+echo "# local change of tests/update/run.sh" | sudo tee -a "$node/config/dynamic/tls.yaml" >/dev/null
+if update --image traefik-edge:test-node --no-pull; then pass "update with changed files for the node succeeds"; else fail "update with changed files for the node succeeds"; fi
+endgroup
+grep -q 'release marker' "$node/compose.yml" && pass "the new compose.yml is installed" || fail "the new compose.yml is installed"
+grep -q 'local change' "$node/config/dynamic/tls.yaml" && ! grep -q 'release marker' "$node/config/dynamic/tls.yaml" \
+    && pass "tls.yaml, changed on the node, is kept" || fail "tls.yaml, changed on the node, is kept"
+grep -q 'release marker' "$node/config/dynamic/tls.yaml.release" 2>/dev/null \
+    && pass "the new tls.yaml is written next to it as tls.yaml.release" || fail "the new tls.yaml is written next to it as tls.yaml.release"
+[ "$(docker container inspect --format '{{ .State.Health.Status }}' traefik)" = healthy ] \
+    && pass "traefik is healthy after the update" || fail "traefik is healthy after the update"
+
+# ---- 7. Rollback of the files -----------------------------------------------
+
+group "7. Rollback with files"
+if update --rollback; then pass "second rollback succeeds"; else fail "second rollback succeeds"; fi
+endgroup
+! grep -q 'release marker' "$node/compose.yml" && pass "after the rollback compose.yml is the one before" \
+    || fail "after the rollback compose.yml is the one before"
+grep -q 'local change' "$node/config/dynamic/tls.yaml" && pass "the local change of tls.yaml is still there" \
+    || fail "the local change of tls.yaml is still there"
+[ "$(docker container inspect --format '{{ .State.Health.Status }}' traefik)" = healthy ] \
+    && pass "traefik is healthy after the rollback" || fail "traefik is healthy after the rollback"
 
 # ---- Result -----------------------------------------------------------------
 
