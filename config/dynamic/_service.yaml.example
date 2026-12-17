@@ -39,3 +39,8 @@ http:
   #     serverName: app.internal
   #     rootCAs:
   #       - /etc/traefik/certs/internal-ca.pem
+  #     # Post-quantum key exchange only, as the default transport
+  #     # (image/traefik.yaml). Remove both if the backend cannot do it.
+  #     minVersion: VersionTLS13
+  #     curvePreferences:
+  #       - X25519MLKEM768
