@@ -71,9 +71,10 @@ jobs:
         run: |
           # Without attestations the image is a single manifest in the
           # registry, which is what the cleanup of old candidates expects.
+          update/make-bundle "$RUNNER_TEMP/node"
           build() {
             docker buildx build --load --provenance=false --sbom=false \
-              --build-context profiles=security \
+              --build-context profiles=security --build-context "node=$RUNNER_TEMP/node" \
               --build-arg "ACME_EMAIL=$ACME_EMAIL" --tag "$IMAGE" "$@" image/
           }
           build

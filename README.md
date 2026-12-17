@@ -44,7 +44,7 @@ automatically.
 |---|---|
 | Host | Ubuntu VM or LXC container with systemd. Developed and tested in an Ubuntu 26.04 LXC on Proxmox. |
 | Proxmox LXC | Docker must run in the container. That needs the `nesting` feature, and `keyctl` for an unprivileged container. |
-| Software | Docker Engine with the compose plugin (2.24 or newer), `apparmor`, `nftables`, `python3-yaml`, `git` |
+| Software | Docker Engine with the compose plugin (2.24 or newer), `apparmor`, `nftables`, `python3-yaml`, `curl` |
 | Registry | read access to the image in ghcr.io: a personal access token (classic) with the scope `read:packages` |
 | Inbound | TCP 80, TCP 443 and UDP 443 from the internet reach the node, plus every additional port published in `compose.yml` |
 | Outbound | the internal reverse proxy (IP and port); TCP 443 to the internet for the ACME CA and for pulling the images; DNS |
@@ -56,21 +56,30 @@ installed below enforces the outbound part on the node itself as a second
 line.
 
 ```sh
-sudo apt install apparmor nftables python3-yaml git
+sudo apt install docker.io docker-compose-v2 apparmor nftables python3-yaml curl
 ```
 
-Docker: <https://docs.docker.com/engine/install/ubuntu/>
+Docker from Ubuntu is enough; the packages of Docker itself work as well:
+<https://docs.docker.com/engine/install/ubuntu/>. A node needs neither git
+nor access to this repository: everything it needs comes inside the image.
 
 ### Steps
 
-1. Get the repository. Use a path without spaces and keep it: the egress
-   filter remembers where the service files are.
+1. Log in to the registry and copy the files of the node out of the image.
+   Use a path without spaces and keep it: the egress filter remembers where
+   the service files are.
 
    ```sh
-   sudo git clone <repository-url> /opt/traefik-edge
-   sudo chown -R "$USER": /opt/traefik-edge
+   sudo docker login ghcr.io          # user name and the access token
+   sudo mkdir -p /opt/traefik-edge
+   sudo docker create --name traefik-edge-files ghcr.io/<owner>/traefik-edge:latest
+   sudo docker cp traefik-edge-files:/usr/share/traefik-edge/node/. /opt/traefik-edge/
+   sudo docker rm traefik-edge-files
    cd /opt/traefik-edge
    ```
+
+   From then on the update script keeps these files up to date, see
+   [Update Traefik](#update-traefik).
 
 2. Prepare the host. The script checks the requirements, installs the
    egress filter, creates `.env` and adds the acme-dns host from `.env` to the
@@ -91,13 +100,12 @@ Docker: <https://docs.docker.com/engine/install/ubuntu/>
    | `ACME_PROXY_URL`, `ACME_PROXY_REPLICAS` | only to use a forward proxy outside of this node, see [below](#use-another-forward-proxy) |
    | `ACME_NO_PROXY` | networks of HTTPS backends, if they are not in the private ranges |
 
-4. Log in to the registry and start. The script pulls the released image,
-   installs the seccomp and AppArmor profiles that come inside it, tests it
-   on this node in a second set of containers without published ports, and
-   only then starts the stack with it.
+4. Start. The script pulls the released image, installs the seccomp and
+   AppArmor profiles that come inside it, tests it on this node in a second
+   set of containers without published ports, and only then starts the
+   stack with it.
 
    ```sh
-   sudo docker login ghcr.io          # user name and the access token
    sudo update/traefik-edge-update
    ```
 
@@ -124,20 +132,26 @@ Docker: <https://docs.docker.com/engine/install/ubuntu/>
 [security/egress/README.md](security/egress/README.md) describes the egress
 filter that `setup.sh` installs.
 
-### After an update of the repository
+### Files of the node
 
-The image and its profiles reach the node through the registry (see
-[Update Traefik](#update-traefik)); the files of the checkout are only needed
-for `compose.yml`, the service files and the scripts. After a change there:
+| Path | Comes from | Changed by updates |
+|---|---|---|
+| `.env` | you (created by `setup.sh`) | only `EDGE_PROFILE_ID`, `EDGE_PROFILE_DIR` |
+| `config/dynamic/*.yaml` except `tls.yaml` and `middlewares.yaml` | you: the service files | never |
+| `config/certs/` | you: CA certificates of backends | never |
+| everything else (`compose.yml`, `setup.sh`, `update/`, `security/`, `config/dynamic/tls.yaml`, `middlewares.yaml`, `config/acme-proxy/`, the documentation) | the image | yes |
 
-```sh
-git pull
-sudo ./setup.sh
-docker compose up -d
-```
+The update script installs the files of a new release together with its
+image, after the trial start. A file of the release that you changed on the
+node is not overwritten: the script keeps it, writes the new version next to
+it as `<file>.release` and says so. Merge the two and delete the
+`.release` file; from the next update on the file is updated again. To change
+`tls.yaml` or `middlewares.yaml` for good, change them in this repository.
 
-If the update adds or renames networks, run `docker compose down` before
-`docker compose up -d`.
+The acme-dns host from `.env` is added to `config/acme-proxy/acl.yaml` at
+every update. After a change of `.env`, run `sudo ./setup.sh` and
+`docker compose up -d`. If an update changes the units of the egress filter,
+the script asks for `sudo ./setup.sh` as well.
 
 ### Notes for an LXC container
 
@@ -395,18 +409,20 @@ is the repository variable `ACME_EMAIL` in GitHub.
 
 Values in `.env` are read by `docker compose up -d`.
 
-To try a change on a node without the CI, build the image there and install
-it with the update script, which also installs the profiles of the checkout
-that the build puts into the image. This skips every test of the CI:
+To try a change without the CI, build the image in a checkout of this
+repository and install it with the update script, which also installs the
+profiles and the files of the node that the build puts into the image. This
+skips every test of the CI:
 
 ```sh
-docker buildx build --load --build-context profiles=security \
+update/make-bundle /tmp/node
+docker buildx build --load --build-context profiles=security --build-context node=/tmp/node \
     --build-arg ACME_EMAIL=you@example.com -t traefik-edge:local image/
 sudo update/traefik-edge-update --image traefik-edge:local --no-pull
 ```
 
-The build needs `--build-context profiles=security`; without it, it fails
-with "pull access denied" for `profiles`.
+The build needs both build contexts; without them, it fails with "pull
+access denied" for `profiles` or `node`.
 
 ### Use another forward proxy
 
@@ -460,7 +476,9 @@ Updates are automatic as long as nothing looks risky.
 4. On each node `update/traefik-edge-update` (by hand or by the nightly
    timer) pulls `latest` and installs the seccomp and AppArmor profiles that
    come inside the image, under names of their own, so the running
-   containers keep theirs. It starts the new image with them in a second set
+   containers keep theirs. The files of the node from the image (see
+   [Files of the node](#files-of-the-node)) are used for the trial start and
+   installed after it. It starts the new image with them in a second set
    of containers without published ports and, if Traefik becomes healthy,
    recreates the containers with the new image and profiles. If Traefik does
    not become healthy, the previous image and profiles are started again.
@@ -481,6 +499,8 @@ sudo update/traefik-edge-update --rollback      # back to the image and profiles
 systemctl status traefik-edge-update.service    # result of the last timer run
 docker image inspect traefik-edge:current --format '{{ json .Config.Labels }}'
 ```
+
+`--rollback` also puts back the files of the node the last update replaced.
 
 Installed profiles: `/etc/apparmor.d/traefik-edge-<id>`,
 `/etc/apparmor.d/smokescreen-edge-<id>` and

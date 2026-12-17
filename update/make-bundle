@@ -1,0 +1,34 @@
+#!/bin/sh
+# Collects the files a node needs into a directory, for the image.
+#
+#   update/make-bundle <dir>
+#
+# The CI builds the image with this directory as the build context "node"
+# (image/Dockerfile copies it to /usr/share/traefik-edge/node/), and
+# update/traefik-edge-update installs these files on the node. <dir>/MANIFEST
+# lists them. Files a node keeps for itself are not part of it: .env, the
+# service files in config/dynamic/ and the certificates in config/certs/.
+set -eu
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+out=${1:?usage: update/make-bundle <dir>}
+
+cd "$repo"
+files=$(
+    for f in compose.yml setup.sh .env.example README.md docs/ci.md \
+        config/dynamic/tls.yaml config/dynamic/middlewares.yaml config/dynamic/_service.yaml.example \
+        config/certs/README config/acme-proxy/config.yaml config/acme-proxy/acl.yaml; do
+        echo "$f"
+    done
+    find update security -type f | sort
+)
+
+rm -rf "$out"
+mkdir -p "$out"
+for f in $files; do
+    [ -f "$f" ] || { echo "make-bundle: missing $f" >&2; exit 1; }
+    mkdir -p "$out/$(dirname "$f")"
+    cp -p "$f" "$out/$f"
+done
+echo "$files" > "$out/MANIFEST"
+echo "make-bundle: $(echo "$files" | wc -l) files in $out"
