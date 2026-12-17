@@ -421,7 +421,8 @@ Updates are automatic as long as nothing looks risky.
 [docs/ci.md](docs/ci.md) describes the workflows in detail.
 
 1. Renovate opens a pull request that sets `TRAEFIK_VERSION` and
-   `TRAEFIK_DIGEST` in `image/Dockerfile`, seven days after the release.
+   `TRAEFIK_DIGEST` in `image/Dockerfile`. It is merged at the earliest seven
+   days after the release on GitHub (status "Traefik release age").
 2. The CI builds the image and starts it with the seccomp and AppArmor
    profiles: certificate from a test CA, requests over HTTP/2 and HTTP/3,
    reload, restart. Any AppArmor denial or unexpected refused system call

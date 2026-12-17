@@ -66,3 +66,22 @@ jobs:
         run: |
           release="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }} ({{ index .Config.Labels "traefik-edge.go-version" }})' "$IMAGE")"
           .github/scripts/vuln-issues.py "$RUNNER_TEMP/findings.json" "$release"
+
+  # Sets the status "Traefik release age" of the open pull requests again, so
+  # that a Traefik update becomes mergeable once it is seven days old.
+  release-age:
+    name: Traefik release age
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set the status of open pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release-age.sh --all

@@ -150,6 +150,28 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  # Commit status "Traefik release age": pending until the Traefik version
+  # of the pull request is seven days old on GitHub; the nightly workflow
+  # sets it again every day. Renovate does not merge while it is pending.
+  release-age:
+    name: Traefik release age
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set the status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: .github/scripts/release-age.sh "$PR"
+
   # Own check on pull requests, so that "tests passed" and "new Go release"
   # stay apart: Renovate merges only when both are green. A patch release of
   # Go (go1.27.4 -> go1.27.5) passes, a new release (go1.27 -> go1.28) does
