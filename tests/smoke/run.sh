@@ -403,8 +403,14 @@ healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' traefik 2>/dev/nul
 if wait_for 90 healthy; then pass "traefik is healthy after the restart"; else fail "traefik is healthy after the restart"; fi
 
 dc stop --timeout 30 >/dev/null 2>&1 || true
-check "traefik stops cleanly on SIGTERM" is "0 false" docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' traefik
-check "acme-proxy stops cleanly on SIGTERM" is "0 false" docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}}' "$proxy_container"
+# exit code 0, not killed by the OOM killer; prints both otherwise.
+stopped_cleanly() {
+    local state
+    state=$(docker inspect -f '{{.State.ExitCode}} {{.State.OOMKilled}} {{.State.Error}}' "$1")
+    [ "$state" = "0 false " ] || { echo "exit code, OOM killed, error: $state"; return 1; }
+}
+check "traefik stops cleanly on SIGTERM" stopped_cleanly traefik
+check "acme-proxy stops cleanly on SIGTERM" stopped_cleanly "$proxy_container"
 
 docker logs traefik > "$work/traefik.log" 2>&1 || true
 docker logs "$proxy_container" > "$work/acme-proxy.log" 2>&1 || true
