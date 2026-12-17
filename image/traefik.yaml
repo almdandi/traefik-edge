@@ -33,6 +33,19 @@ providers:
 
 # One JSON object per request on stdout. Request headers are not logged,
 # except the two below. Size and rotation: logging section in compose.yml.
+# Default servers transport: HTTPS connections to backends without a
+# serversTransport of their own. Only TLS 1.3 with a post-quantum key exchange
+# (ML-KEM): a recorded connection cannot be decrypted later with a quantum
+# computer. A backend that does not offer X25519MLKEM768 (OpenSSL 3.5, Go 1.24
+# or newer, ...) is refused. A serversTransport in a service file does not
+# inherit this and needs the same two fields, see
+# config/dynamic/_service.yaml.example. Plain http:// backends are not
+# affected.
+serversTransport:
+  minVersion: VersionTLS13
+  curvePreferences:
+    - X25519MLKEM768
+
 accessLog:
   format: json
   fields:

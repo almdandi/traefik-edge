@@ -252,7 +252,26 @@ http:
       serverName: proxy.internal
       rootCAs:
         - /etc/traefik/certs/internal-ca.pem
+      minVersion: VersionTLS13
+      curvePreferences:
+        - X25519MLKEM768
 ```
+
+Connections to HTTPS backends use TLS 1.3 with the post-quantum key exchange
+X25519MLKEM768 only: the default transport is set so in
+`image/traefik.yaml`, and a `serversTransport` of a service file needs the
+two fields above, because it does not inherit them. A backend without
+X25519MLKEM768 (it needs OpenSSL 3.5, Go 1.24 or newer) is refused, Traefik
+answers with 502. Check a backend before you publish it:
+
+```sh
+openssl s_client -connect 10.0.0.10:8443 -groups X25519MLKEM768 -tls1_3 </dev/null 2>&1 \
+    | grep -E 'Negotiated TLS1.3 group|alert'
+```
+
+`Negotiated TLS1.3 group: X25519MLKEM768` means it works. For a backend that
+cannot do it, leave out `minVersion` and `curvePreferences` in its
+`serversTransport`; Traefik then logs a post-quantum warning for it.
 
 ### Certificate resolvers
 
