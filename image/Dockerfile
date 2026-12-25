@@ -32,7 +32,7 @@
 
 # renovate: datasource=docker depName=traefik
 ARG TRAEFIK_VERSION=v3.8.3
-ARG TRAEFIK_DIGEST=sha256:f64656aa6d46c0df3d5fe4640a87de20272bcda164babfb6c4e61b523dfc8ef4
+ARG TRAEFIK_DIGEST=sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
 
 FROM traefik:${TRAEFIK_VERSION}@${TRAEFIK_DIGEST} AS rootfs
 # Contact address for the ACME accounts, from .env via compose.yml. Optional.
