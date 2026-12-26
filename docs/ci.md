@@ -118,7 +118,10 @@ does not replace a check on a real node when the Go release changes.
 profiles from the image, the same image again, an image with changed
 profiles (installed under a new name, the old ones kept), an image that does
 not start (refused by the trial start), an image whose profiles do not match
-its label (refused), and `--rollback`.
+its label (refused), `--rollback`, and an image with new files for the node
+while one of them was changed on the node (kept, new version as `.release`),
+followed by a second `--rollback`. The node is set up from the files in the
+image, as the README describes.
 
 ## Release (`.github/workflows/release.yml`)
 
@@ -154,20 +157,25 @@ seccomp and AppArmor profiles are named by `EDGE_PROFILE_ID` and
 
 1. pull `EDGE_IMAGE` from `.env`,
 2. copy the profiles out of the image and check them against the label
-   `traefik-edge.profiles-sha256`,
+   `traefik-edge.profiles-sha256`; copy the files of the node out of the
+   image (`/usr/share/traefik-edge/node`, put together by
+   `update/make-bundle`) and compare them with the node: files the node
+   changed itself are kept, see the README, "Files of the node",
 3. install them under names of their own: `traefik-edge-<id>`,
    `smokescreen-edge-<id>` in `/etc/apparmor.d` (loaded again at boot) and
    `/var/lib/traefik-edge/profiles/<id>/` for seccomp. The running
    containers keep their profiles,
-4. trial start of both containers with the new image and profiles, without
-   published ports, with the real service files,
-5. set the profile variables in `.env`, tag the image as
-   `traefik-edge:current`, recreate the containers,
+4. trial start of both containers with the new image, profiles and files of
+   the node, without published ports, with the real service files,
+5. install the new files of the node (the replaced ones are kept in
+   `/var/lib/traefik-edge/node-previous`), set the profile variables in
+   `.env`, tag the image as `traefik-edge:current`, recreate the containers,
 6. if Traefik does not become healthy, start the previous image with its
-   profiles again and do not try this image a second time,
+   profiles and files again and do not try this image a second time,
 7. remove profiles that neither the current nor the previous image uses.
 
-`--rollback` swaps the current and the previous image with their profiles.
+`--rollback` swaps the current and the previous image with their profiles
+and files.
 `sudo update/install.sh` installs a nightly timer for the script.
 
 Inside an LXC container the node cannot read the kernel log, so the trial

@@ -12,6 +12,10 @@
 #   /etc/traefik/cert-store/            owned by 65532, mode 0700 (an empty named
 #                                       volume mounted here inherits this)
 #   /tmp/                               mount point for the tmpfs
+#   /usr/share/traefik-edge/node/       the files a node needs (compose.yml,
+#                                       scripts, shared configuration),
+#                                       collected by update/make-bundle;
+#                                       installed by update/traefik-edge-update
 #   /usr/share/traefik-edge/profiles/   the seccomp and AppArmor profiles of both
 #                                       containers the image was tested with.
 #                                       Not used inside the container (AppArmor
@@ -19,8 +23,10 @@
 #                                       the host by update/traefik-edge-update.
 # No shell, no package manager, no entrypoint script, no busybox.
 #
-# Build: the profiles come from the build context "profiles" (security/):
-#   docker buildx build --build-context profiles=security image/
+# Build: the profiles come from the build context "profiles" (security/), the
+# files of the node from the build context "node" (update/make-bundle):
+#   update/make-bundle /tmp/node
+#   docker buildx build --build-context profiles=security --build-context node=/tmp/node image/
 #
 # Update: TRAEFIK_VERSION and TRAEFIK_DIGEST belong together. Renovate reads
 # the comment above them and changes both in one pull request; the CI then
@@ -60,6 +66,7 @@ ARG TRAEFIK_VERSION
 COPY --from=rootfs /rootfs/ /
 COPY --from=profiles seccomp-traefik.json seccomp-smokescreen.json /usr/share/traefik-edge/profiles/
 COPY --from=profiles apparmor/traefik-edge apparmor/smokescreen-edge /usr/share/traefik-edge/profiles/apparmor/
+COPY --from=node . /usr/share/traefik-edge/node/
 USER 65532:65532
 EXPOSE 80/tcp 443/tcp 443/udp
 ENTRYPOINT ["/usr/local/bin/traefik"]

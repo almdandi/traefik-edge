@@ -1,6 +1,7 @@
 #!/bin/sh
 # Updates the Traefik edge to the released image, together with the seccomp
-# and AppArmor profiles that come inside that image.
+# and AppArmor profiles and the files of the node (compose.yml, scripts,
+# shared configuration) that come inside that image.
 #
 #   sudo update/traefik-edge-update                  update to EDGE_IMAGE from .env
 #   sudo update/traefik-edge-update --trial-only     pull and test, change nothing
@@ -18,19 +19,28 @@
 #   2. Copy the profiles out of the image (/usr/share/traefik-edge/profiles)
 #      and check them against the label traefik-edge.profiles-sha256 the CI
 #      wrote after testing the image with exactly these profiles.
-#   3. Install them under names of their own, for example
+#   3. Copy the files of the node out of the image
+#      (/usr/share/traefik-edge/node, listed in its MANIFEST) and compare them
+#      with this directory. A file that was changed here since the last
+#      update is kept, and the new version is written next to it as
+#      <file>.release. The files of the node itself are never touched: .env,
+#      the service files in config/dynamic/, config/certs/.
+#   3b. Install the profiles under names of their own, for example
 #      traefik-edge-c06c5e7d9aa0 and /var/lib/traefik-edge/profiles/c06c5e7d9aa0/.
 #      Profiles of the running containers are not replaced, so a new, stricter
 #      profile cannot affect them.
-#   4. Trial start: both containers with the options of compose.yml, the real
-#      service files and the new profiles, but without published ports (see
-#      update/compose.trial.yml). Traefik must become healthy, answer on port
+#   4. Trial start: both containers with the new compose.yml, the real
+#      service files, the new shared configuration and the new profiles, but
+#      without published ports (see update/compose.trial.yml). Traefik must become healthy, answer on port
 #      80, and neither container may log a permission error.
-#   5. Only then set EDGE_PROFILE_ID and EDGE_PROFILE_DIR in .env, give the
-#      image the local tag traefik-edge:current, which compose.yml uses, and
-#      recreate the containers.
-#   6. If Traefik does not become healthy, go back to the previous image and
-#      its profiles, and remember the failed image in
+#   5. Only then install the new files of the node here (the replaced ones are
+#      kept in /var/lib/traefik-edge/node-previous), set EDGE_PROFILE_ID and
+#      EDGE_PROFILE_DIR in .env, give the image the local tag
+#      traefik-edge:current, which compose.yml uses, and recreate the
+#      containers. This script itself is replaced as well; the new version
+#      runs from the next update on.
+#   6. If Traefik does not become healthy, go back to the previous image, its
+#      profiles and its files, and remember the failed image in
 #      /var/lib/traefik-edge/failed: it is not tried again, so a timer does not
 #      repeat the interruption every night. Delete the file to retry.
 #   7. Remove profiles that neither the current nor the previous image uses.
@@ -50,10 +60,13 @@ previous=traefik-edge:previous
 trial_image=traefik-edge:trial
 trial_project=traefik-edge-trial
 bundle=/usr/share/traefik-edge/profiles
+node_bundle=/usr/share/traefik-edge/node
 profiles="traefik-edge smokescreen-edge"
 apparmor_dir=/etc/apparmor.d
 # EDGE_UPDATE_STATE_DIR is for tests of this script.
 state_dir=${EDGE_UPDATE_STATE_DIR:-/var/lib/traefik-edge}
+record=$state_dir/node-files.sha256
+backup=$state_dir/node-previous
 trial_only=0
 rollback=0
 pull=1
@@ -112,9 +125,153 @@ label()    { docker image inspect --format "{{ index .Config.Labels \"$2\" }}" "
 compose()  { docker compose "$@"; }
 trial()    {
     TRIAL_IMAGE=$trial_image EDGE_PROFILE_ID=$new_pid EDGE_PROFILE_DIR=$new_dir \
-        docker compose -p "$trial_project" -f compose.yml -f update/compose.trial.yml "$@"
+        docker compose -p "$trial_project" --project-directory "$work/project" \
+        -f "$work/project/compose.yml" -f "$work/project/update/compose.trial.yml" "$@"
 }
 running()  { [ "$(docker container inspect --format '{{ .State.Running }}' traefik 2>/dev/null)" = true ]; }
+
+# ---- Files of the node ------------------------------------------------------
+# $record lists the checksum of every file as the last update installed it.
+# A file whose checksum differs from that was changed on this node.
+
+sha()      { sha256sum "$1" | cut -d ' ' -f 1; }
+recorded() { [ -f "$record" ] && awk -v p="$1" '$2 == p { s = $1 } END { if (s) print s }' "$record"; }
+
+# Prints the plan, one "<action> <path>" per line:
+#   install     new or changed in the release, not changed on this node
+#   local       changed in the release and on this node: keep, write .release
+#   remove      gone from the release, not changed on this node
+#   local-gone  gone from the release, but changed on this node: keep
+make_plan() {
+    while read -r path; do
+        [ -n "$path" ] || continue
+        case "$path" in
+            config/dynamic/tls.yaml|config/dynamic/middlewares.yaml|config/dynamic/_service.yaml.example|config/certs/README) ;;
+            /*|*..*|.env|config/dynamic/*|config/certs/*)
+                fail "the image wants to install $path, which belongs to the node" ;;
+        esac
+        cur="$repo/$path"
+        if [ ! -e "$cur" ]; then
+            echo "install $path"
+        elif cmp -s "$work/node/$path" "$cur"; then
+            :
+        elif [ "$(recorded "$path")" = "$(sha "$cur")" ]; then
+            echo "install $path"
+        else
+            echo "local $path"
+        fi
+    done < "$work/node/MANIFEST"
+    if [ -f "$record" ]; then
+        while read -r sum path; do
+            ! grep -q -x -F "$path" "$work/node/MANIFEST" || continue
+            [ -e "$repo/$path" ] || continue
+            if [ "$(sha "$repo/$path")" = "$sum" ]; then echo "remove $path"; else echo "local-gone $path"; fi
+        done < "$record"
+    fi
+}
+
+# apply_plan <dir> [<backup dir>]: carries out $work/plan in <dir>. With a
+# backup dir, the replaced files go there, and the created ones are listed in
+# <backup dir>/created. Files are replaced by rename, so a running script is
+# not changed under its feet.
+apply_plan() {
+    dir=${1:?}
+    save=${2:-}
+    while read -r action path; do
+        [ -n "$path" ] || continue
+        case "$action" in
+            install|remove)
+                if [ -n "$save" ]; then
+                    if [ -e "$dir/$path" ]; then
+                        mkdir -p "$save/files/$(dirname "$path")"
+                        cp -p "$dir/$path" "$save/files/$path"
+                    else
+                        echo "$path" >> "$save/created"
+                    fi
+                fi
+                if [ "$action" = install ]; then
+                    mkdir -p "$dir/$(dirname "$path")"
+                    cp -p "$work/node/$path" "$dir/$path.new.$$"
+                    mv -f "$dir/$path.new.$$" "$dir/$path"
+                else
+                    rm -f "${dir:?}/${path:?}"
+                fi ;;
+            local)
+                cp -p "$work/node/$path" "$dir/$path.release" ;;
+        esac
+    done < "$work/plan"
+}
+
+# New record: the release's checksum for every file it installed; for a file
+# kept because of local changes, the old entry.
+write_record() {
+    while read -r path; do
+        [ -n "$path" ] || continue
+        if grep -q -x -F "local $path" "$work/plan"; then
+            old=$(recorded "$path")
+            [ -z "$old" ] || echo "$old  $path"
+        else
+            echo "$(sha "$work/node/$path")  $path"
+        fi
+    done < "$work/node/MANIFEST" > "$record.new"
+    mv -f "$record.new" "$record"
+}
+
+# restore_files <backup dir>: puts back what apply_plan saved there.
+restore_files() {
+    b=${1:?}
+    if [ -f "$b/created" ]; then
+        while read -r path; do
+            [ -n "$path" ] || continue
+            rm -f "${repo:?}/${path:?}"
+        done < "$b/created"
+    fi
+    if [ -d "$b/files" ]; then
+        (cd "$b/files" && find . -type f) | while read -r f; do
+            path=${f#./}
+            mkdir -p "$repo/$(dirname "$path")"
+            cp -p "$b/files/$path" "$repo/$path.new.$$"
+            mv -f "$repo/$path.new.$$" "$repo/$path"
+        done
+    fi
+    if [ -f "$b/record" ]; then cp -p "$b/record" "$record"; else rm -f "${record:?}"; fi
+}
+
+# snapshot <backup dir> <dest>: saves the current state of the files that
+# restore_files <backup dir> would change, so that a rollback can be undone.
+snapshot() {
+    b=${1:?}
+    d=${2:?}
+    mkdir -p "$d"
+    {
+        [ ! -f "$b/created" ] || cat "$b/created"
+        [ ! -d "$b/files" ] || (cd "$b/files" && find . -type f | sed 's|^\./||')
+    } | sort -u | while read -r path; do
+        [ -n "$path" ] || continue
+        if [ -e "$repo/$path" ]; then
+            mkdir -p "$d/files/$(dirname "$path")"
+            cp -p "$repo/$path" "$d/files/$path"
+        else
+            echo "$path" >> "$d/created"
+        fi
+    done
+    [ ! -f "$record" ] || cp -p "$record" "$d/record"
+}
+
+# The egress filter runs from /usr/local/sbin: install a changed generator
+# there and load the rules again. Changed unit templates need setup.sh.
+refresh_egress() {
+    if [ -x "$repo/security/egress/traefik-edge-egress" ] \
+        && [ -e /usr/local/sbin/traefik-edge-egress ] \
+        && ! cmp -s "$repo/security/egress/traefik-edge-egress" /usr/local/sbin/traefik-edge-egress; then
+        install -o root -g root -m 0755 "$repo/security/egress/traefik-edge-egress" /usr/local/sbin/traefik-edge-egress
+        systemctl try-restart traefik-edge-egress.service 2>/dev/null || true
+        log "egress filter updated"
+    fi
+    if grep -q -E ' security/egress/(systemd/|install\.sh)' "$work/plan" 2>/dev/null; then
+        log "warning: the units of the egress filter changed: run sudo $repo/setup.sh"
+    fi
+}
 
 # ---- Rollback ---------------------------------------------------------------
 # Swaps the current and the previous image together with their profiles.
@@ -131,6 +288,14 @@ if [ "$rollback" = 1 ]; then
         [ -f "$prev_dir/seccomp-traefik.json" ] && [ -f "$apparmor_dir/traefik-edge-$prev_pid" ] \
             || fail "the profiles $prev_pid of the previous image are no longer installed"
         for profile in $profiles; do apparmor_parser -r "$apparmor_dir/$profile-$prev_pid"; done
+    fi
+    if [ -d "$backup" ]; then
+        swap=$(mktemp -d)
+        snapshot "$backup" "$swap/files-now"
+        restore_files "$backup"
+        rm -rf "${backup:?}"
+        mv "$swap/files-now" "$backup"
+        rm -rf "${swap:?}"
     fi
     log "going back to $(label "$previous" org.opencontainers.image.version) (commit $(label "$previous" org.opencontainers.image.revision | cut -c 1-7)), profiles ${prev_pid:-of the checkout}"
     env_set EDGE_PROFILE_ID "$prev_pid"
@@ -151,7 +316,7 @@ cleanup() {
         trial down --volumes --timeout 5 >/dev/null 2>&1 || true
     fi
     docker image rm "$trial_image" >/dev/null 2>&1 || true
-    rm -rf "$work"
+    rm -rf "${work:?}"
 }
 trap cleanup EXIT
 
@@ -184,6 +349,10 @@ if ! docker cp "$cid:$bundle" "$work/profiles" >/dev/null 2>&1; then
     docker rm "$cid" >/dev/null
     fail "the image has no profiles in $bundle: it was built before the profiles were shipped in the image"
 fi
+if ! docker cp "$cid:$node_bundle" "$work/node" >/dev/null 2>&1 || [ ! -f "$work/node/MANIFEST" ]; then
+    docker rm "$cid" >/dev/null
+    fail "the image has no files for the node in $node_bundle: it was built before they were shipped in the image"
+fi
 docker rm "$cid" >/dev/null
 checksum=$("$here/profile-checksum" "$work/profiles") || fail "the profiles in the image are incomplete"
 tested=$(label "$image" traefik-edge.profiles-sha256)
@@ -196,6 +365,20 @@ else
 fi
 new_pid=$(echo "$checksum" | cut -c 1-12)
 new_dir=$state_dir/profiles/$new_pid
+
+# ---- 3. Files of the node ---------------------------------------------------
+
+# The acme-dns host of this node belongs into the name list of the proxy.
+"$work/node/update/proxy-acl" .env "$work/node/config/acme-proxy/acl.yaml" >/dev/null \
+    || fail "cannot add the acme-dns host to the name list of the proxy"
+make_plan > "$work/plan"
+if [ -s "$work/plan" ]; then
+    log "files of the node that change: $(awk '$1 == "install" || $1 == "remove" { n++ } END { print n + 0 }' "$work/plan")"
+    awk '{ print "  " $1 " " $2 }' "$work/plan"
+    if grep -q '^local' "$work/plan"; then
+        log "warning: files changed on this node are kept; the new version is written next to them as .release"
+    fi
+fi
 
 # ---- 3. Install the profiles under their own names --------------------------
 
@@ -221,6 +404,9 @@ done
 
 # ---- 4. Trial start ---------------------------------------------------------
 
+mkdir "$work/project"
+cp -a "$repo/." "$work/project/"
+apply_plan "$work/project"
 docker tag "$new_id" "$trial_image"
 trial down --volumes --timeout 5 >/dev/null 2>&1 || true
 trial_started=1
@@ -262,6 +448,12 @@ fi
 
 [ -z "$old_id" ] || docker tag "$old_id" "$previous"
 echo "$old_pid" > "$state_dir/previous-profile-id"
+rm -rf "${backup:?}"
+mkdir -p "$backup"
+[ ! -f "$record" ] || cp -p "$record" "$backup/record"
+apply_plan "$repo" "$backup"
+write_record
+refresh_egress
 env_set EDGE_PROFILE_ID "$new_pid"
 env_set EDGE_PROFILE_DIR "$new_dir"
 docker tag "$new_id" "$current"
@@ -277,7 +469,10 @@ else
     if [ -z "$old_id" ]; then
         fail "the stack did not start, and there is no previous image to go back to (docker compose ps, docker compose logs)"
     fi
-    log "Traefik did not become healthy: going back to the previous image and its profiles"
+    log "Traefik did not become healthy: going back to the previous image, its profiles and files"
+    restore_files "$backup"
+    rm -rf "${backup:?}"
+    refresh_egress
     env_set EDGE_PROFILE_ID "$old_pid"
     env_set EDGE_PROFILE_DIR "$old_dir"
     docker tag "$old_id" "$current"
